@@ -244,7 +244,6 @@ jobs:
           rust:p
           cc:p
           python:p
-          sccache:p
 
     - name: Configure Cargo to use CLI Git
       shell: bash
@@ -252,21 +251,6 @@ jobs:
         mkdir -p .cargo
         echo '[net]' > .cargo/config.toml
         echo 'git-fetch-with-cli = true' >> .cargo/config.toml
-
-    - name: Cache sccache
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/sccache
-        key: ${{ runner.os }}-${{ runner.arch }}-sccache-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-sccache-
-
-    - name: Locate and configure sccache
-      shell: msys2 {0}
-      run: |
-        # export SCCACHE_PATH=$(which sccache)
-        # echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-        echo "RUSTC_WRAPPER=${SCCACHE_PATH}" >> "$GITHUB_ENV"
 
     - name: "Cache cargo"
       id: cache-cargo
@@ -285,10 +269,6 @@ jobs:
     - name: Run cargo
       shell: msys2 {0}
       run: cargo build --release --features llvm21
-    #- name: Show sccache stats
-    #  if: github.event_name != 'release' && github.event_name != 'workflow_dispatch'
-    #  shell: msys2 {0}
-    #  run: $SCCACHE_PATH --show-stats
 
     - name: Run tests
       shell: msys2 {0}

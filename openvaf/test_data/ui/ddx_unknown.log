@@ -1,0 +1,96 @@
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:19:28
+   |
+19 |         x = ddx(vgs * vgs, vgs);
+   |                            ^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:20:28
+   |
+20 |         x = ddx(vgs * vgs, 1.0);
+   |                            ^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:21:28
+   |
+21 |         x = ddx(vgs * vgs, p);
+   |                            ^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:22:28
+   |
+22 |         x = ddx(vgs * vgs, 2 * V(a));
+   |                            ^^^^^^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:23:28
+   |
+23 |         x = ddx(vgs * vgs, twice(vgs));
+   |                            ^^^^^^^^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:24:28
+   |
+24 |         x = ddx(vgs * vgs, sin(vgs));
+   |                            ^^^^^^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:25:28
+   |
+25 |         x = ddx(vgs * vgs, $vt);
+   |                            ^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+
+error: invalid unknown was supplied to the ddx operator
+   --> /ddx_unknown.va:26:28
+   |
+26 |         x = ddx(vgs * vgs, $abstime);
+   |                            ^^^^^^^^ invalid ddx unknown
+   |
+   = help: expected one of the following
+     branch current access: I(branch), I(a,b)
+     node voltage: V(x)
+     explicit voltage: V(x,y)
+     temperature: $temperature
+

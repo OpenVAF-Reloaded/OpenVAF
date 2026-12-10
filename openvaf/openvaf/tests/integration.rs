@@ -1046,157 +1046,6 @@ endmodule
     Ok(())
 }
 
-/// The Laplace transform filters against their transfer functions
-/// (Verilog-AMS 2023, 4.5.11).
-///
-/// The transfer function is taken from the Jacobian of the compiled module:
-/// with the states x of a filter, (G + s C) x = -(g + s c) for an input of one
-/// and H(s) is the output for that x. This does not depend on how the filter
-/// is realized.
-fn laplace_transfer_function_test() -> Result<()> {
-    if stdx::IS_CI && cfg!(windows) {
-        return Ok(());
-    }
-
-    const SRC: &str = r#"`include "disciplines.vams"
-module laplace_test(in, a, b, c, d, e, f, g, h);
-    inout in, a, b, c, d, e, f, g, h;
-    electrical in, a, b, c, d, e, f, g, h;
-    analog begin
-        I(a) <+ laplace_nd(V(in), {2, 1}, {1, 3, 1});
-        I(b) <+ laplace_zp(V(in), {-3, 0}, {-1, 2, -1, -2});
-        I(c) <+ laplace_zd(V(in), {-3.0, 0}, {1.0, 3.0, 1.0});
-        I(d) <+ laplace_np(V(in), {1, 2}, {-1, 0, -2, 0});
-        I(e) <+ laplace_zp(V(in), {0, 0}, {-1, 0, -4.0, 0});
-        I(f) <+ laplace_nd(V(in), {0, 1}, {2});
-        I(g) <+ laplace_nd(V(in), {1, 2, 3, 4}, {1, 2});
-        I(h) <+ laplace_zp(V(in), {-1, 0, -2, 0}, {-3, 0});
-    end
-endmodule
-"#;
-    type C = (f64, f64);
-    fn add(x: C, y: C) -> C {
-        (x.0 + y.0, x.1 + y.1)
-    }
-    fn sub(x: C, y: C) -> C {
-        (x.0 - y.0, x.1 - y.1)
-    }
-    fn mul(x: C, y: C) -> C {
-        (x.0 * y.0 - x.1 * y.1, x.0 * y.1 + x.1 * y.0)
-    }
-    fn div(x: C, y: C) -> C {
-        let n = y.0 * y.0 + y.1 * y.1;
-        ((x.0 * y.0 + x.1 * y.1) / n, (x.1 * y.0 - x.0 * y.1) / n)
-    }
-    // the sum of coefficients[k] s^k
-    fn poly(coefficients: &[f64], s: C) -> C {
-        coefficients.iter().rev().fold((0.0, 0.0), |acc, &c| add(mul(acc, s), (c, 0.0)))
-    }
-    // the product of 1 - s / root, and of s for a root at the origin
-    fn roots(roots: &[C], s: C) -> C {
-        roots.iter().fold((1.0, 0.0), |acc, &root| {
-            let factor = if root == (0.0, 0.0) { s } else { sub((1.0, 0.0), div(s, root)) };
-            mul(acc, factor)
-        })
-    }
-    // the solution of a x = b
-    fn solve(mut a: Vec<Vec<C>>, mut b: Vec<C>) -> Vec<C> {
-        let n = b.len();
-        let size = |x: C| x.0.hypot(x.1);
-        for col in 0..n {
-            let mut pivot = col;
-            for row in col + 1..n {
-                if size(a[row][col]) > size(a[pivot][col]) {
-                    pivot = row;
-                }
-            }
-            a.swap(col, pivot);
-            b.swap(col, pivot);
-            for row in col + 1..n {
-                let factor = div(a[row][col], a[col][col]);
-                for k in col..n {
-                    a[row][k] = sub(a[row][k], mul(factor, a[col][k]));
-                }
-                b[row] = sub(b[row], mul(factor, b[col]));
-            }
-        }
-        let mut x = vec![(0.0, 0.0); n];
-        for row in (0..n).rev() {
-            let known = (row + 1..n).fold((0.0, 0.0), |acc, k| add(acc, mul(a[row][k], x[k])));
-            x[row] = div(sub(b[row], known), a[row][row]);
-        }
-        x
-    }
-    // the output, the number of unknowns of the filter and its transfer function; the
-    // last three have more zeros than poles
-    let expected: [(&str, usize, &dyn Fn(C) -> C); 8] = [
-        ("a", 2, &|s| div(poly(&[2.0, 1.0], s), poly(&[1.0, 3.0, 1.0], s))),
-        ("b", 2, &|s| div(roots(&[(-3.0, 0.0)], s), roots(&[(-1.0, 2.0), (-1.0, -2.0)], s))),
-        ("c", 2, &|s| div(roots(&[(-3.0, 0.0)], s), poly(&[1.0, 3.0, 1.0], s))),
-        ("d", 2, &|s| div(poly(&[1.0, 2.0], s), roots(&[(-1.0, 0.0), (-2.0, 0.0)], s))),
-        ("e", 2, &|s| div(roots(&[(0.0, 0.0)], s), roots(&[(-1.0, 0.0), (-4.0, 0.0)], s))),
-        ("f", 1, &|s| div(poly(&[0.0, 1.0], s), (2.0, 0.0))),
-        ("g", 3, &|s| div(poly(&[1.0, 2.0, 3.0, 4.0], s), poly(&[1.0, 2.0], s))),
-        ("h", 2, &|s| div(roots(&[(-1.0, 0.0), (-2.0, 0.0)], s), roots(&[(-3.0, 0.0)], s))),
-    ];
-
-    let root_file: Utf8PathBuf =
-        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_laplace_transfer_function.va");
-    std::fs::write(&root_file, SRC)?;
-    // with and without -s
-    for compact in [true, false] {
-        let libs = compile_and_load_modules(&root_file, compact);
-        assert_eq!(libs.len(), 1);
-        let desc = &libs[0];
-        let model = desc.new_model();
-        model.process_params()?;
-        let mut instance = model.new_instance();
-        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
-        sim.clear();
-        sim.set_voltage("in", 0.3);
-        instance.eval(&model, &mut sim, EvalFlags::empty());
-        instance.load_dae(&model, &mut sim);
-        // an entry of the Jacobian at the frequency s, zero where the module has none
-        let entry = |hi: &str, lo: &str, s: C| -> C {
-            let hi = sim.nodes.get_index_of(hi).unwrap() as u32;
-            let lo = sim.nodes.get_index_of(lo).unwrap() as u32;
-            match sim.jacobian_info.get_index_of(&(hi, lo)) {
-                Some(i) => unsafe {
-                    let resist = sim.jacobian_resist[i].get().read();
-                    let react = sim.jacobian_react[i].get().read();
-                    add((resist, 0.0), mul(s, (react, 0.0)))
-                },
-                None => (0.0, 0.0),
-            }
-        };
-        let mut first = 0;
-        for (out, unknowns, h) in expected.iter() {
-            // the unknowns of the filters follow each other
-            let names: Vec<String> =
-                (first..first + unknowns).map(|i| format!("implicit_equation_{i}")).collect();
-            first += unknowns;
-            for s in [(0.0, 0.0), (0.0, 0.5), (0.0, 3.0), (0.25, -7.0)] {
-                let a = names
-                    .iter()
-                    .map(|row| names.iter().map(|col| entry(row, col, s)).collect())
-                    .collect();
-                let b = names.iter().map(|row| sub((0.0, 0.0), entry(row, "in", s))).collect();
-                let x = solve(a, b);
-                let got = names.iter().zip(&x).fold(entry(out, "in", s), |acc, (name, &x)| {
-                    add(acc, mul(entry(out, name, s), x))
-                });
-                let want = h(s);
-                let err = sub(got, want);
-                assert!(
-                    err.0.hypot(err.1) < 1e-9 * (1.0 + want.0.hypot(want.1)),
-                    "compact = {compact}, I({out}) at s = {s:?}: H = {got:?}, expected {want:?}"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1210,7 +1059,6 @@ harness! {
         Test::new("$limit", &test_limit),
         Test::new("noise", &test_noise),
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
-        Test::new("laplace_transfer_function", &laplace_transfer_function_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("slew", &slew_test),
@@ -1233,17 +1081,20 @@ harness! {
         Test::new("hierarchy_variable_width_slices", &hierarchy_variable_width_slices_test),
         Test::new("jacobian_const", &jacobian_const::flags_test),
         Test::new("laplace_nd", &laplace::nd),
-        Test::new("laplace_nd_array_vars", &laplace::nd_array_vars)
-        // Disabled until the enhancement in brackets fixes the bug they expose:
-        // integer coefficients crash the compiler (E214)
-        // Test::new("laplace_nd_int_coeffs", &laplace::nd_int_coeffs),
-        // Test::new("laplace_zp_int_roots", &laplace::zp_int_roots),
-        // root vectors are not read as normalized (re, im) pairs (E31 + E395)
-        // Test::new("laplace_zp_real", &laplace::zp_real),
-        // Test::new("laplace_zp_complex", &laplace::zp_complex),
-        // Test::new("laplace_zp_origin_zero", &laplace::zp_origin_zero),
-        // Test::new("laplace_np", &laplace::np),
-        // Test::new("laplace_zd", &laplace::zd),
+        Test::new("laplace_nd_array_vars", &laplace::nd_array_vars),
+        Test::new("laplace_nd_int_coeffs", &laplace::nd_int_coeffs),
+        Test::new("laplace_zp_int_roots", &laplace::zp_int_roots),
+        Test::new("laplace_zp_real", &laplace::zp_real),
+        Test::new("laplace_zp_complex", &laplace::zp_complex),
+        Test::new("laplace_zp_origin_zero", &laplace::zp_origin_zero),
+        Test::new("laplace_np", &laplace::np),
+        Test::new("laplace_zd", &laplace::zd),
+        Test::new("laplace_zp_param_roots", &laplace::zp_param_roots),
+        Test::new("laplace_zp_param_origin", &laplace::zp_param_origin),
+        Test::new("laplace_nd_more_zeros", &laplace::nd_more_zeros),
+        Test::new("laplace_nd_more_zeros_2", &laplace::nd_more_zeros_2),
+        Test::new("laplace_zd_no_poles", &laplace::zd_no_poles)
+        // Disabled until the enhancement in brackets fixes the bug it exposes:
         // the null argument `laplace_zp(x, , p)` is a syntax error (E453)
         // Test::new("laplace_zp_null_zeros", &laplace::zp_null_zeros)
     ]

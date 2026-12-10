@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::mem::{align_of, swap};
 use std::panic::catch_unwind;
 use std::process::exit;
+use std::sync::Mutex;
 use std::{ptr, slice};
 
 use anyhow::{bail, Result};
@@ -402,6 +403,29 @@ pub unsafe fn load_nda_tables(path: &Utf8Path) -> Result<NdaTables> {
     })
 }
 
+/// A message that a module passed to `osdi_log`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogMessage {
+    /// What the handle of the logging function points to (the mock simulator passes a name)
+    pub handle: String,
+    /// `LOG_LVL_*`, with `LOG_FMT_ERR` if the module could not format the message
+    pub lvl: u32,
+    pub msg: String,
+}
+
+/// The messages of all threads since [`record_log`], `None` while nothing is recorded
+static LOG: Mutex<Option<Vec<LogMessage>>> = Mutex::new(None);
+
+/// Starts to record the messages that modules pass to `osdi_log`
+pub fn record_log() {
+    *LOG.lock().unwrap() = Some(Vec::new());
+}
+
+/// Returns the messages recorded since [`record_log`] and stops recording
+pub fn take_log() -> Vec<LogMessage> {
+    LOG.lock().unwrap().take().unwrap_or_default()
+}
+
 unsafe extern "C" fn osdi_log(handle: *mut c_void, msg: *const c_char, lvl: u32) {
     let _ = catch_unwind(|| osdi_log_impl(handle, msg, lvl));
 }
@@ -439,6 +463,9 @@ unsafe fn osdi_log_impl(handle: *mut c_void, msg: *const c_char, lvl: u32) {
     let instance = handle as *const c_char;
     let instance = CStr::from_ptr(instance).to_str().expect("all OSDI strings must be valid utf-8");
     let msg = CStr::from_ptr(msg).to_str().expect("all OSDI strings must be valid utf-8");
+    if let Some(log) = LOG.lock().unwrap().as_mut() {
+        log.push(LogMessage { handle: instance.to_owned(), lvl, msg: msg.to_owned() });
+    }
 
     if (lvl & LOG_FMT_ERR) == 0 {
         match lvl & LOG_LVL_MASK {

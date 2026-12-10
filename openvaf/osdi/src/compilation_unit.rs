@@ -445,6 +445,8 @@ fn print_callback<'ll>(
                         UNNAMED,
                     );
                     free.push(formatted_str);
+                    // the text of the number is the argument of the %s that stands for %b
+                    args.push(&*formatted_str);
                 }
                 FmtArgKind::EngineerReal => {
                     let mut val_array = [val];

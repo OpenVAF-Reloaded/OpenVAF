@@ -9,6 +9,7 @@ use crate::{preprocess, Preprocess, SourceProvider};
 struct TestSourceProvider {
     vfs: RefCell<Vfs>,
     include_dirs: Arc<[VfsPath]>,
+    macro_flags: Arc<[Arc<str>]>,
 }
 
 impl TestSourceProvider {
@@ -16,7 +17,18 @@ impl TestSourceProvider {
         let mut vfs = Vfs::default();
         vfs.insert_std_lib();
         include_dirs.push(VfsPath::new_virtual_path("/std".to_owned()));
-        Self { vfs: RefCell::new(vfs), include_dirs: Arc::from(include_dirs) }
+        Self {
+            vfs: RefCell::new(vfs),
+            include_dirs: Arc::from(include_dirs),
+            macro_flags: Arc::new([]),
+        }
+    }
+
+    /// The macros of the command line: `NAME` and `NAME=VALUE`
+    fn with_macro_flags(mut self, flags: &[&str]) -> Self {
+        self.vfs.borrow_mut().insert_command_line_macros(flags.iter().copied());
+        self.macro_flags = flags.iter().map(|flag| Arc::from(*flag)).collect();
+        self
     }
 }
 
@@ -26,7 +38,7 @@ impl SourceProvider for TestSourceProvider {
     }
 
     fn macro_flags(&self, _file_root: FileId) -> Arc<[Arc<str>]> {
-        Arc::new([])
+        self.macro_flags.clone()
     }
 
     fn file_text(&self, file: FileId) -> Result<Arc<str>, crate::FileReadError> {
@@ -110,6 +122,30 @@ ERROR
 "#;
 
     check_prepocessor_single_file(SRC, "smoke_test")
+}
+
+/// `-D WIDTH=6 -D FLAG "-D SUM(x,y)=(x)+(y)"`: a macro of the command line with a text is
+/// defined before the file is read, one without a text is defined and expands to nothing.
+#[test]
+fn command_line_macros() {
+    const SRC: &str = r#"
+`ifndef WIDTH
+`define WIDTH 4
+`endif
+`ifndef OTHER
+`define OTHER 3
+`endif
+[0:`WIDTH-1] `OTHER
+`ifdef FLAG
+flag `FLAG;
+`endif
+`SUM(a,`WIDTH)
+"#;
+    let sources =
+        TestSourceProvider::new(vec![]).with_macro_flags(&["WIDTH=6", "FLAG", "SUM(x,y)=(x)+(y)"]);
+    let file =
+        sources.vfs.borrow_mut().add_virt_file("/macro_expansion_test.va", SRC.to_owned().into());
+    check_prepocessor(sources, file, "command_line_macros")
 }
 
 #[test]

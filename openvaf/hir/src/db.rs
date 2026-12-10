@@ -99,8 +99,11 @@ impl CompilationDB {
         macro_flags: impl Iterator<Item = &'a str>,
         lints: impl Iterator<Item = (&'a str, LintLevel)>,
     ) -> Result<Self> {
+        let macro_flags: Vec<&str> = macro_flags.collect();
         let mut vfs = Vfs::default();
         vfs.insert_std_lib();
+        // -D NAME=VALUE
+        vfs.insert_command_line_macros(macro_flags.iter().copied());
 
         let root_file = vfs.ensure_file_id(root_file);
         vfs.set_file_contents(root_file, contents.into());

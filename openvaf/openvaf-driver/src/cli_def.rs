@@ -333,7 +333,7 @@ fn def_arg() -> Arg {
     Arg::new(DEFINE)
         .short('D')
         .help("Defines a MACRO for use within the preprocessors")
-        .long_help("Defines a MACRO for use within the preprocessors.\nIf the value is omitted \"1\" is used.")
+        .long_help("Defines a MACRO for use within the preprocessors.\nMACRO=VALUE gives the macro the text VALUE, as `define MACRO VALUE does.\nIf the value is omitted the macro has no text.")
         .value_name("MACRO[=VALUE]")
         .action(ArgAction::Append)
         .value_hint(ValueHint::Other).required(false)

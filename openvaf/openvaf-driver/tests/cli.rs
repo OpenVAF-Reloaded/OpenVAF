@@ -45,6 +45,70 @@ fn link_diode() -> Result {
     Ok(())
 }
 
+/// The exit status says whether a library was written: 0 only if it was. An error that is
+/// reported with the diagnostics of the source is 65 (EX_DATAERR), any other error is 1:
+/// one that is found while instances are flattened, for example.
+fn exit_status() -> Result {
+    const OK: &str = r#"`include "disciplines.vams"
+module res(a, b);
+    inout a, b;
+    electrical a, b;
+    analog I(a, b) <+ V(a, b);
+endmodule
+"#;
+    // reported with the other diagnostics
+    const TYPE_ERROR: &str = r#"`include "disciplines.vams"
+module res(a, b);
+    inout a, b;
+    electrical a, b;
+    real x;
+    analog begin
+        x = "one";
+        I(a, b) <+ x * V(a, b);
+    end
+endmodule
+"#;
+    // reported while the instance is flattened: a bus of two bits on a port of three
+    const WIDTH_MISMATCH: &str = r#"`include "disciplines.vams"
+module child(p);
+    inout [0:2] p;
+    electrical [0:2] p;
+    analog I(p[0], p[1]) <+ V(p[0], p[1]);
+endmodule
+module top(a);
+    inout [0:1] a;
+    electrical [0:1] a;
+    child x1(a);
+endmodule
+"#;
+    let openvaf = cargo_bin("openvaf-r");
+    let dir = target_dir().join("cli_exit_status");
+    std::fs::create_dir_all(&dir)?;
+    for (name, src, status, written) in [
+        ("ok", OK, 0, true),
+        ("type_error", TYPE_ERROR, 65, false),
+        ("width_mismatch", WIDTH_MISMATCH, 1, false),
+    ] {
+        let source = dir.join(format!("{name}.va"));
+        let lib = dir.join(format!("{name}.osdi"));
+        std::fs::write(&source, src)?;
+        let _ = std::fs::remove_file(&lib);
+        let out = std::process::Command::new(&openvaf)
+            .args(["-O", "0", "-o"])
+            .arg(&lib)
+            .arg(&source)
+            .output()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{name}: {stderr}");
+        assert_eq!(lib.exists(), written, "{name}: {stderr}");
+        if status != 0 {
+            assert!(stderr.contains("error"), "{name}: {stderr}");
+        }
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
 /// Whether a WebAssembly linker can be found, the same way the linker crate
 /// looks for one (OPENVAF_WASM_LD, $EMSDK/upstream/bin/wasm-ld, wasm-ld).
 fn have_wasm_ld() -> bool {
@@ -102,6 +166,7 @@ fn link_diode_wasm() -> Result {
 
 harness! {
     Test::new("cli::link_diode", &link_diode),
+    Test::new("cli::exit_status", &exit_status),
     Test::new("cli::link_diode_wasm", &link_diode_wasm),
     Test::from_list(
         "cli::smoke_test",

@@ -1046,6 +1046,120 @@ endmodule
     Ok(())
 }
 
+/// The Laplace transform filters against their transfer functions
+/// (Verilog-AMS 2023, 4.5.11).
+///
+/// The transfer function is taken from the Jacobian of the compiled module:
+/// with the states x of a filter, (G + s C) x = -(g + s c) for an input of one
+/// and H(s) is the output for that x. This does not depend on how the filter
+/// is realized.
+fn laplace_transfer_function_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module laplace_test(in, a, b, c, d, e);
+    inout in, a, b, c, d, e;
+    electrical in, a, b, c, d, e;
+    analog begin
+        I(a) <+ laplace_nd(V(in), {2, 1}, {1, 3, 1});
+        I(b) <+ laplace_zp(V(in), {-3, 0}, {-1, 2, -1, -2});
+        I(c) <+ laplace_zd(V(in), {-3.0, 0}, {1.0, 3.0, 1.0});
+        I(d) <+ laplace_np(V(in), {1, 2}, {-1, 0, -2, 0});
+        I(e) <+ laplace_zp(V(in), {0, 0}, {-1, 0, -4.0, 0});
+    end
+endmodule
+"#;
+    type C = (f64, f64);
+    fn add(x: C, y: C) -> C {
+        (x.0 + y.0, x.1 + y.1)
+    }
+    fn sub(x: C, y: C) -> C {
+        (x.0 - y.0, x.1 - y.1)
+    }
+    fn mul(x: C, y: C) -> C {
+        (x.0 * y.0 - x.1 * y.1, x.0 * y.1 + x.1 * y.0)
+    }
+    fn div(x: C, y: C) -> C {
+        let n = y.0 * y.0 + y.1 * y.1;
+        ((x.0 * y.0 + x.1 * y.1) / n, (x.1 * y.0 - x.0 * y.1) / n)
+    }
+    // the sum of coefficients[k] s^k
+    fn poly(coefficients: &[f64], s: C) -> C {
+        coefficients.iter().rev().fold((0.0, 0.0), |acc, &c| add(mul(acc, s), (c, 0.0)))
+    }
+    // the product of 1 - s / root, and of s for a root at the origin
+    fn roots(roots: &[C], s: C) -> C {
+        roots.iter().fold((1.0, 0.0), |acc, &root| {
+            let factor = if root == (0.0, 0.0) { s } else { sub((1.0, 0.0), div(s, root)) };
+            mul(acc, factor)
+        })
+    }
+    let expected: [(&str, &dyn Fn(C) -> C); 5] = [
+        ("a", &|s| div(poly(&[2.0, 1.0], s), poly(&[1.0, 3.0, 1.0], s))),
+        ("b", &|s| div(roots(&[(-3.0, 0.0)], s), roots(&[(-1.0, 2.0), (-1.0, -2.0)], s))),
+        ("c", &|s| div(roots(&[(-3.0, 0.0)], s), poly(&[1.0, 3.0, 1.0], s))),
+        ("d", &|s| div(poly(&[1.0, 2.0], s), roots(&[(-1.0, 0.0), (-2.0, 0.0)], s))),
+        ("e", &|s| div(roots(&[(0.0, 0.0)], s), roots(&[(-1.0, 0.0), (-4.0, 0.0)], s))),
+    ];
+
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_laplace_transfer_function.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        sim.clear();
+        sim.set_voltage("in", 0.3);
+        instance.eval(&model, &mut sim, EvalFlags::empty());
+        instance.load_dae(&model, &mut sim);
+        // an entry of the Jacobian at the frequency s, zero where the module has none
+        let entry = |hi: &str, lo: &str, s: C| -> C {
+            let hi = sim.nodes.get_index_of(hi).unwrap() as u32;
+            let lo = sim.nodes.get_index_of(lo).unwrap() as u32;
+            match sim.jacobian_info.get_index_of(&(hi, lo)) {
+                Some(i) => unsafe {
+                    let resist = sim.jacobian_resist[i].get().read();
+                    let react = sim.jacobian_react[i].get().read();
+                    add((resist, 0.0), mul(s, (react, 0.0)))
+                },
+                None => (0.0, 0.0),
+            }
+        };
+        for (k, (out, h)) in expected.iter().enumerate() {
+            // every filter of the module has two states
+            let x0 = format!("implicit_equation_{}", 2 * k);
+            let x1 = format!("implicit_equation_{}", 2 * k + 1);
+            for s in [(0.0, 0.0), (0.0, 0.5), (0.0, 3.0), (0.25, -7.0)] {
+                let (a00, a01) = (entry(&x0, &x0, s), entry(&x0, &x1, s));
+                let (a10, a11) = (entry(&x1, &x0, s), entry(&x1, &x1, s));
+                let (b0, b1) = (entry(&x0, "in", s), entry(&x1, "in", s));
+                let det = sub(mul(a00, a11), mul(a01, a10));
+                let state0 = div(sub(mul(a01, b1), mul(a11, b0)), det);
+                let state1 = div(sub(mul(a10, b0), mul(a00, b1)), det);
+                let got = add(
+                    entry(out, "in", s),
+                    add(mul(entry(out, &x0, s), state0), mul(entry(out, &x1, s), state1)),
+                );
+                let want = h(s);
+                let err = sub(got, want);
+                assert!(
+                    err.0.hypot(err.1) < 1e-9 * (1.0 + want.0.hypot(want.1)),
+                    "compact = {compact}, I({out}) at s = {s:?}: H = {got:?}, expected {want:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1059,6 +1173,7 @@ harness! {
         Test::new("$limit", &test_limit),
         Test::new("noise", &test_noise),
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
+        Test::new("laplace_transfer_function", &laplace_transfer_function_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("slew", &slew_test),

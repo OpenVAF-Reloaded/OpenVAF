@@ -1046,6 +1046,171 @@ endmodule
     Ok(())
 }
 
+// ceil() and hypot() of a value that is known only when the module is evaluated. With
+// constant arguments the compiler works the value out itself and makes no call.
+fn ceil_hypot_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module ceil_test(a, b);
+    inout a, b;
+    electrical a, b;
+    analog I(a, b) <+ ceil(V(a, b)) + 10.0 * $ceil(-V(a, b));
+endmodule
+
+module hypot_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter real p = 4.0;
+    analog I(a, b) <+ hypot(V(a, b), p) + 10.0 * $hypot(p, 2.0 * V(a, b));
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_ceil_hypot_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 2);
+        // (voltage, current, its derivative by the voltage). The derivative of ceil() is
+        // zero, so that module has no entry in the Jacobian.
+        let ceil = [(2.5, 3.0 - 20.0, None), (-2.5, -2.0 + 30.0, None), (3.0, 3.0 - 30.0, None)];
+        let hypot = |v: f64| {
+            let (h1, h2) = (v.hypot(4.0), 4.0f64.hypot(2.0 * v));
+            (v, h1 + 10.0 * h2, Some(v / h1 + 10.0 * 4.0 * v / h2))
+        };
+        let hypot = [hypot(3.0), hypot(-1.5), hypot(0.25)];
+        for (desc, points) in libs.iter().zip([ceil, hypot]) {
+            let model = desc.new_model();
+            model.process_params()?;
+            let mut instance = model.new_instance();
+            let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+            for (v, current, conductance) in points {
+                sim.clear();
+                sim.set_voltage("a", v);
+                sim.set_voltage("b", 0.0);
+                instance.eval(&model, &mut sim, EvalFlags::empty());
+                instance.load_dae(&model, &mut sim);
+                let i = sim.read_residual("a").0;
+                assert!((i - current).abs() < 1e-12, "compact = {compact}, V = {v}: I = {i}");
+                if let Some(conductance) = conductance {
+                    let g = sim.read_jacobian("a", "a").0;
+                    assert!(
+                        (g - conductance).abs() < 1e-12,
+                        "compact = {compact}, V = {v}: g = {g}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The derivatives of atan2(y, x): x / (x^2 + y^2) by y and -y / (x^2 + y^2) by x.
+fn atan2_derivative_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module atan2_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter real p = 2.0;
+    real v;
+    analog begin
+        v = V(a, b);
+        I(a, b) <+ atan2(v, p) + 10.0 * atan2(p, v) + 100.0 * $atan2(v, 0.5 * v + 1.0);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_atan2_derivative_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        for v in [-1.0f64, 0.5, 3.0] {
+            let w = 0.5 * v + 1.0;
+            let current = v.atan2(2.0) + 10.0 * 2.0f64.atan2(v) + 100.0 * v.atan2(w);
+            let conductance = 2.0 / (v * v + 4.0) - 10.0 * 2.0 / (v * v + 4.0)
+                + 100.0 * (w - 0.5 * v) / (v * v + w * w);
+            sim.clear();
+            sim.set_voltage("a", v);
+            sim.set_voltage("b", 0.0);
+            instance.eval(&model, &mut sim, EvalFlags::empty());
+            instance.load_dae(&model, &mut sim);
+            let (i, g) = (sim.read_residual("a").0, sim.read_jacobian("a", "a").0);
+            assert!((i - current).abs() < 1e-10, "compact = {compact}, V = {v}: I = {i}");
+            assert!(
+                (g - conductance).abs() < 1e-10,
+                "compact = {compact}, V = {v}: g = {g}, expected {conductance}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// The derivatives of the modulus of two reals, x % y = x - trunc(x / y) * y:
+// 1 by x and -trunc(x / y) by y, away from the points where x / y is an integer.
+fn real_modulus_derivative_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module rem_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter real p = 2.0;
+    real v;
+    analog begin
+        v = V(a, b);
+        I(a, b) <+ (v % p) + 10.0 * (7.5 % (v + 3.0)) + 100.0 * ((2.0 * v) % (0.5 * v + 3.0));
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf = Utf8PathBuf::try_from(std::env::temp_dir())?
+        .join("openvaf_real_modulus_derivative_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        for v in [-2.3f64, 0.5, 3.25] {
+            let (x, y) = (2.0 * v, 0.5 * v + 3.0);
+            let current = v % 2.0 + 10.0 * (7.5 % (v + 3.0)) + 100.0 * (x % y);
+            let conductance =
+                1.0 - 10.0 * (7.5 / (v + 3.0)).trunc() + 100.0 * (2.0 - 0.5 * (x / y).trunc());
+            sim.clear();
+            sim.set_voltage("a", v);
+            sim.set_voltage("b", 0.0);
+            instance.eval(&model, &mut sim, EvalFlags::empty());
+            instance.load_dae(&model, &mut sim);
+            let (i, g) = (sim.read_residual("a").0, sim.read_jacobian("a", "a").0);
+            assert!((i - current).abs() < 1e-10, "compact = {compact}, V = {v}: I = {i}");
+            assert!(
+                (g - conductance).abs() < 1e-10,
+                "compact = {compact}, V = {v}: g = {g}, expected {conductance}"
+            );
+        }
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1061,6 +1226,9 @@ harness! {
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
+        Test::new("ceil_hypot", &ceil_hypot_test),
+        Test::new("atan2_derivative", &atan2_derivative_test),
+        Test::new("real_modulus_derivative", &real_modulus_derivative_test),
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),

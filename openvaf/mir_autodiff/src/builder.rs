@@ -599,14 +599,15 @@ impl<'a, 'u> DerivativeBuilder<'a, 'u> {
                 let arg_squared = self.ins().fmul(arg0, arg0);
                 self.ins().fadd(F_ONE, arg_squared)
             }
-            // arctan2(x,y) => (x'*y - y'*x)/(x^2+y^2)
+            // arctan2(y,x) => (y'*x - x'*y)/(x^2+y^2)
+            // The derivative is built as (y'*cache[0] + x'*cache[1])*cache[2]
             Opcode::Atan2 => {
                 let lhs_squared = self.ins().fmul(arg0, arg0);
                 let rhs_squared = self.ins().fmul(arg1, arg1);
                 let bot = self.ins().fadd(lhs_squared, rhs_squared);
 
-                cache[2] = bot.into();
-                cache[1] = arg0.into();
+                cache[2] = self.ins().fdiv(F_ONE, bot).into();
+                cache[1] = self.ins().fneg(arg0).into();
                 arg1
             }
 

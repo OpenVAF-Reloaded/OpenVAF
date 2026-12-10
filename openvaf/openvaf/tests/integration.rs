@@ -1108,6 +1108,57 @@ endmodule
     Ok(())
 }
 
+// The derivatives of atan2(y, x): x / (x^2 + y^2) by y and -y / (x^2 + y^2) by x.
+fn atan2_derivative_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module atan2_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter real p = 2.0;
+    real v;
+    analog begin
+        v = V(a, b);
+        I(a, b) <+ atan2(v, p) + 10.0 * atan2(p, v) + 100.0 * $atan2(v, 0.5 * v + 1.0);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_atan2_derivative_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        for v in [-1.0f64, 0.5, 3.0] {
+            let w = 0.5 * v + 1.0;
+            let current = v.atan2(2.0) + 10.0 * 2.0f64.atan2(v) + 100.0 * v.atan2(w);
+            let conductance = 2.0 / (v * v + 4.0) - 10.0 * 2.0 / (v * v + 4.0)
+                + 100.0 * (w - 0.5 * v) / (v * v + w * w);
+            sim.clear();
+            sim.set_voltage("a", v);
+            sim.set_voltage("b", 0.0);
+            instance.eval(&model, &mut sim, EvalFlags::empty());
+            instance.load_dae(&model, &mut sim);
+            let (i, g) = (sim.read_residual("a").0, sim.read_jacobian("a", "a").0);
+            assert!((i - current).abs() < 1e-10, "compact = {compact}, V = {v}: I = {i}");
+            assert!(
+                (g - conductance).abs() < 1e-10,
+                "compact = {compact}, V = {v}: g = {g}, expected {conductance}"
+            );
+        }
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1124,6 +1175,7 @@ harness! {
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("ceil_hypot", &ceil_hypot_test),
+        Test::new("atan2_derivative", &atan2_derivative_test),
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),

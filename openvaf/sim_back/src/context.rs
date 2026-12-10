@@ -132,7 +132,9 @@ impl<'a> Context<'a> {
             | PlaceKind::IsVoltageSrc(_)
             | PlaceKind::BoundStep
             | PlaceKind::AbsDelayTime(_)
-            | PlaceKind::AbsDelayMax(_) => true,
+            | PlaceKind::AbsDelayMax(_)
+            // the simulator reads the arguments of a transition()
+            | PlaceKind::Transition(..) => true,
             PlaceKind::Var(var) => module.op_vars.contains_key(&var),
             _ => false,
         };

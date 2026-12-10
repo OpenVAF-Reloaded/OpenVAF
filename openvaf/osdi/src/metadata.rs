@@ -33,8 +33,8 @@ use crate::load::JacobianLoadType;
 use crate::metadata::osdi_0_5::{
     OsdiAbsDelay, OsdiDescriptor, OsdiJacobianEntry, OsdiJacobianValue, OsdiNode, OsdiNodePair,
     OsdiNoiseSource, OsdiParamOpvar, OsdiTransition, OsdiTys, JACOBIAN_ENTRY_REACT,
-    JACOBIAN_ENTRY_REACT_CONST, JACOBIAN_ENTRY_REACT_OPTIME_CONST, JACOBIAN_ENTRY_RESIST,
-    JACOBIAN_ENTRY_RESIST_CONST, JACOBIAN_ENTRY_RESIST_OPTIME_CONST, MODULEFLAG_ABSTIME,
+    JACOBIAN_ENTRY_REACT_CONST, JACOBIAN_ENTRY_REACT_WEAK_CONST, JACOBIAN_ENTRY_RESIST,
+    JACOBIAN_ENTRY_RESIST_CONST, JACOBIAN_ENTRY_RESIST_WEAK_CONST, MODULEFLAG_ABSTIME,
     MODULEFLAG_COMPACT, MODULEFLAG_FINAL_STEP, MODULEFLAG_HIDDEN_STATE, MODULEFLAG_INITIAL_STEP,
     NOISE_TYPE_FLICKER, NOISE_TYPE_TABLE, NOISE_TYPE_WHITE, PARA_KIND_INST, PARA_KIND_MODEL,
     PARA_KIND_OPVAR, PARA_TY_INT, PARA_TY_REAL, PARA_TY_STR,
@@ -332,12 +332,12 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     flags |= JACOBIAN_ENTRY_REACT_CONST
                 }
 
-                if constness.resist_optime_const {
-                    flags |= JACOBIAN_ENTRY_RESIST_OPTIME_CONST
+                if constness.resist_weak_const {
+                    flags |= JACOBIAN_ENTRY_RESIST_WEAK_CONST
                 }
 
-                if constness.react_optime_const {
-                    flags |= JACOBIAN_ENTRY_REACT_OPTIME_CONST
+                if constness.react_weak_const {
+                    flags |= JACOBIAN_ENTRY_REACT_WEAK_CONST
                 }
 
                 if entry.resist != F_ZERO {

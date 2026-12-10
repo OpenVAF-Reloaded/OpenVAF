@@ -1,5 +1,5 @@
 //! Constness flags of Jacobian entries (`JACOBIAN_ENTRY_*_CONST` and
-//! `JACOBIAN_ENTRY_*_OPTIME_CONST`)
+//! `JACOBIAN_ENTRY_*_WEAK_CONST`)
 
 use camino::Utf8PathBuf;
 use mini_harness::Result;
@@ -7,8 +7,8 @@ use mini_harness::Result;
 use crate::compile_and_load;
 use crate::load::{
     osdi_str, OsdiDescriptor, JACOBIAN_ENTRY_REACT, JACOBIAN_ENTRY_REACT_CONST,
-    JACOBIAN_ENTRY_REACT_OPTIME_CONST, JACOBIAN_ENTRY_RESIST, JACOBIAN_ENTRY_RESIST_CONST,
-    JACOBIAN_ENTRY_RESIST_OPTIME_CONST,
+    JACOBIAN_ENTRY_REACT_WEAK_CONST, JACOBIAN_ENTRY_RESIST, JACOBIAN_ENTRY_RESIST_CONST,
+    JACOBIAN_ENTRY_RESIST_WEAK_CONST,
 };
 
 const SRC: &str = r#"`include "disciplines.vams"
@@ -55,8 +55,8 @@ module jacobian_const(a1, b1, a2, b2, a3, b3, a4, b4, a5, b5, a6, b6, a7, b7, a8
 endmodule
 "#;
 
-const RESIST_FLAGS: u32 = JACOBIAN_ENTRY_RESIST_CONST | JACOBIAN_ENTRY_RESIST_OPTIME_CONST;
-const REACT_FLAGS: u32 = JACOBIAN_ENTRY_REACT_CONST | JACOBIAN_ENTRY_REACT_OPTIME_CONST;
+const RESIST_FLAGS: u32 = JACOBIAN_ENTRY_RESIST_CONST | JACOBIAN_ENTRY_RESIST_WEAK_CONST;
+const REACT_FLAGS: u32 = JACOBIAN_ENTRY_REACT_CONST | JACOBIAN_ENTRY_REACT_WEAK_CONST;
 
 /// Flags of the Jacobian entry (`row`, `col`)
 fn flags(desc: &OsdiDescriptor, row: &str, col: &str) -> u32 {
@@ -95,9 +95,9 @@ pub fn flags_test() -> Result<()> {
     // absent reactive parts are constant
     check(desc, "a2", 0, REACT_FLAGS);
     check(desc, "a3", 0, REACT_FLAGS);
-    // $simparam and analysis() do not affect OPTIME_CONST
-    check(desc, "a4", JACOBIAN_ENTRY_RESIST_OPTIME_CONST, REACT_FLAGS);
-    check(desc, "a5", JACOBIAN_ENTRY_RESIST_OPTIME_CONST, REACT_FLAGS);
+    // $simparam and analysis() do not affect WEAK_CONST
+    check(desc, "a4", JACOBIAN_ENTRY_RESIST_WEAK_CONST, REACT_FLAGS);
+    check(desc, "a5", JACOBIAN_ENTRY_RESIST_WEAK_CONST, REACT_FLAGS);
     // operating point dependent control flow
     check(desc, "a6", 0, REACT_FLAGS);
     check(desc, "a7", 0, REACT_FLAGS);

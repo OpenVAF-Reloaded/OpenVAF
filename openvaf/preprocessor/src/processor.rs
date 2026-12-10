@@ -9,6 +9,7 @@ use tokens::parser::SyntaxKind;
 use tokens::SyntaxKind::{L_PAREN, R_PAREN};
 // use tracing::{debug, debug_span, trace};
 use typed_index_collections::{TiSlice, TiVec};
+use vfs::va_std::COMMAND_LINE_MACROS;
 use vfs::{FileId, VfsPath};
 
 use crate::diagnostics::PreprocessorDiagnostic::{
@@ -38,6 +39,8 @@ impl<'a> Processor<'a> {
         let macros = sources
             .macro_flags(root_file)
             .iter()
+            // a flag `NAME=VALUE` is defined by the file of the command line macros
+            .filter(|flag| !flag.contains('='))
             .map(|name| -> (&str, Macro) {
                 (
                     storage.ensure(name.clone()),
@@ -60,11 +63,45 @@ impl<'a> Processor<'a> {
 
         let mut err = Diagnostics::new();
         let mut dst = Vec::new();
+        self.define_command_line_macros(file, &mut dst, &mut err);
         let parser =
             Parser::new(self.arena.get(0), SourceContext::ROOT, working_dir, &mut dst, &mut err);
         self.process_file(parser, &mut err);
 
         (dst, err)
+    }
+
+    /// `-D NAME=VALUE`: the macros of the command line that have a text are the `` `define ``
+    /// lines of a file of their own ([`COMMAND_LINE_MACROS`]). It is read in front of the
+    /// root file, so that the text of such a macro is source text like any other.
+    fn define_command_line_macros(
+        &mut self,
+        root_file: FileId,
+        dst: &mut Vec<Token>,
+        errors: &mut Diagnostics,
+    ) {
+        if !self.sources.macro_flags(root_file).iter().any(|flag| flag.contains('=')) {
+            return;
+        }
+        let path = VfsPath::new_virtual_path(COMMAND_LINE_MACROS.to_owned());
+        let file = self.sources.file_id(path.clone());
+        match self.sources.file_text(file) {
+            Ok(src) => {
+                let src = self.arena.ensure(src);
+                let workdir = path.parent().unwrap();
+                let decl = FileSpan { file, range: TextRange::up_to(TextSize::of(src)) };
+                let ctx = self.source_map.add_ctx(decl, CtxSpan::dummy());
+                let parser = Parser::new(src, ctx, workdir, dst, errors);
+                self.process_file(parser, errors);
+            }
+            Err(FileReadError::Io(error)) => errors.push(PreprocessorDiagnostic::FileNotFound {
+                file: path.to_string(),
+                error,
+                span: None,
+            }),
+            Err(FileReadError::InvalidTextFormat(err)) => errors
+                .push(PreprocessorDiagnostic::InvalidTextFormat { file: path, span: None, err }),
+        }
     }
 
     pub(crate) fn is_macro_defined(&mut self, name: &'a str) -> bool {

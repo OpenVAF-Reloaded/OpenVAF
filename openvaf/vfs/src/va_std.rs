@@ -391,6 +391,10 @@ pub const CONSTANTS_PATHS: [&str; 3] = ["constants.vams", "constants.va", "const
 pub const DISCIPLINES_PATHS: [&str; 4] =
     ["disciplines.vams", "disciplines.va", "disciplines.h", "discipline.h"];
 
+/// The file of the macros that the command line defines with a text (`-D NAME=VALUE`): one
+/// `` `define NAME VALUE `` per macro. The preprocessor reads it in front of the root file.
+pub const COMMAND_LINE_MACROS: &str = "/command_line/macros.va";
+
 impl Vfs {
     pub fn insert_std_lib(&mut self) {
         for name in CONSTANTS_PATHS {
@@ -398,6 +402,23 @@ impl Vfs {
         }
         for name in DISCIPLINES_PATHS {
             self.add_virt_file(&format!("/std/{}", name), DISCIPLINCES_SRC.to_owned().into());
+        }
+    }
+
+    /// Writes the file [`COMMAND_LINE_MACROS`] for the macro flags `flags`. A flag
+    /// `NAME=VALUE` is a macro with the text `VALUE`. A flag without `=` is a macro without
+    /// a text, which needs no file.
+    pub fn insert_command_line_macros<'a>(&mut self, flags: impl Iterator<Item = &'a str>) {
+        let mut src = String::new();
+        for flag in flags {
+            if let Some((name, value)) = flag.split_once('=') {
+                // the text of a macro ends with its line
+                let value = value.replace(['\n', '\r'], " ");
+                src.push_str(&format!("`define {name} {value}\n"));
+            }
+        }
+        if !src.is_empty() {
+            self.add_virt_file(COMMAND_LINE_MACROS, src.into());
         }
     }
 }

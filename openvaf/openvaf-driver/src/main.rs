@@ -52,11 +52,16 @@ pub fn main() {
             write!(&mut stderr, ":").unwrap();
             stderr.set_color(&ColorSpec::new()).unwrap();
             writeln!(&mut stderr, " failed to compile {input}").unwrap();
+            // no library was written: a caller (make, a simulator) must not take this for success
+            exit(FAILURE);
         }
     }
 }
 
+/// Errors of the source that are reported as diagnostics (EX_DATAERR)
 pub const DATA_ERROR: i32 = 65;
+/// Any other error
+pub const FAILURE: i32 = 1;
 
 fn wrapped_main(matches: ArgMatches) -> Result<i32> {
     let print_expansion = matches.get_flag(PRINT_EXPANSION);

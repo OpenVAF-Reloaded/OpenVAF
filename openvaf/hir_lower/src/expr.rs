@@ -1062,37 +1062,91 @@ impl BodyLoweringCtx<'_, '_, '_> {
     /// expression as a single-element array if it's neither — defensive, not expected to
     /// trigger given the type-level `ArrayAnyLength` requirement).
     fn lower_laplace_array_arg(&mut self, expr: ExprId) -> Vec<Value> {
+        // The coefficients are real numbers. An element is cast here if it is an integer:
+        // a vector of integers only (`{0, 1}`) is of an integer type as a whole, and the
+        // cast of the whole vector is not part of its elements.
         if let Some(vars) = self.body.array_var_ref(expr) {
-            return vars.iter().map(|&var| self.ctx.read_variable(var)).collect();
+            return vars
+                .iter()
+                .map(|&var| {
+                    let val = self.ctx.read_variable(var);
+                    match var.ty(self.ctx.db) {
+                        Type::Integer => self.ctx.insert_cast(val, &Type::Integer, &Type::Real),
+                        _ => val,
+                    }
+                })
+                .collect();
         }
 
         let elem_ids: Vec<ExprId> = match self.body.get_expr(expr) {
             Expr::Array(elems) => elems.to_vec(),
             _ => vec![expr],
         };
-        elem_ids.iter().map(|&e| self.lower_expr(e)).collect()
+        elem_ids
+            .iter()
+            .map(|&e| {
+                let val = self.lower_expr(e);
+                match self.resolved_ty(e) {
+                    Type::Integer => self.ctx.insert_cast(val, &Type::Integer, &Type::Real),
+                    _ => val,
+                }
+            })
+            .collect()
     }
 
-    /// Expands a list of roots `[r0, r1, ...]` into ascending-power polynomial coefficients of
-    /// `(s - r0)(s - r1)...`, i.e. `poly[i]` is the coefficient of `s^i`.
+    /// Expands roots into the coefficients of their polynomial, `poly[i]` being the
+    /// coefficient of `s^i`.
+    ///
+    /// The roots are pairs of numbers, the real and the imaginary part of each root, and
+    /// the polynomial is the product of `1 - s/root`, with the factor `s` for a root at
+    /// the origin (Verilog-AMS 2023, 4.5.11.1). A complex root comes with its conjugate
+    /// and the coefficients of the product are real; they are complex on the way, since
+    /// the factors are multiplied one at a time.
     fn laplace_roots_to_poly(&mut self, roots: &[Value]) -> Vec<Value> {
-        let mut poly = vec![F_ONE];
-        for &root in roots {
+        let mut poly = vec![(F_ONE, F_ZERO)];
+        for root in roots.chunks(2) {
+            let re = root[0];
+            let im = root.get(1).copied().unwrap_or(F_ZERO);
+            let re2 = self.ctx.ins().fmul(re, re);
+            let im2 = self.ctx.ins().fmul(im, im);
+            let norm = self.ctx.ins().fadd(re2, im2);
+            let at_origin = self.ctx.ins().feq(norm, F_ZERO);
+            // the factor c0 + c1 s: s at the origin, 1 - s conj(root) / |root|^2 elsewhere
+            let [c0, c1_re, c1_im] = self.lower_multi_select(at_origin, |ctx, at_origin| {
+                if at_origin {
+                    [F_ZERO, F_ONE, F_ZERO]
+                } else {
+                    let neg_re = ctx.ctx.ins().fneg(re);
+                    [F_ONE, ctx.ctx.ins().fdiv(neg_re, norm), ctx.ctx.ins().fdiv(im, norm)]
+                }
+            });
+
             let n = poly.len();
             let mut next = Vec::with_capacity(n + 1);
             for i in 0..=n {
-                let rp = if i < n { Some(self.ctx.ins().fmul(root, poly[i])) } else { None };
-                let term = match (i >= 1 && i - 1 < n, rp) {
-                    (true, Some(rp)) => self.ctx.ins().fsub(poly[i - 1], rp),
-                    (true, None) => poly[i - 1],
-                    (false, Some(rp)) => self.ctx.ins().fneg(rp),
-                    (false, None) => F_ZERO,
-                };
-                next.push(term);
+                // c0 * poly[i] + c1 * poly[i - 1]
+                let (mut sum_re, mut sum_im) = (F_ZERO, F_ZERO);
+                if i < n {
+                    let (p_re, p_im) = poly[i];
+                    sum_re = self.ctx.ins().fmul(c0, p_re);
+                    sum_im = self.ctx.ins().fmul(c0, p_im);
+                }
+                if i >= 1 {
+                    let (p_re, p_im) = poly[i - 1];
+                    let re_re = self.ctx.ins().fmul(c1_re, p_re);
+                    let im_im = self.ctx.ins().fmul(c1_im, p_im);
+                    let term_re = self.ctx.ins().fsub(re_re, im_im);
+                    let re_im = self.ctx.ins().fmul(c1_re, p_im);
+                    let im_re = self.ctx.ins().fmul(c1_im, p_re);
+                    let term_im = self.ctx.ins().fadd(re_im, im_re);
+                    sum_re = self.ctx.ins().fadd(sum_re, term_re);
+                    sum_im = self.ctx.ins().fadd(sum_im, term_im);
+                }
+                next.push((sum_re, sum_im));
             }
             poly = next;
         }
-        poly
+        poly.into_iter().map(|(re, _)| re).collect()
     }
 
     /// Builds a controllable-canonical-form state-space realization of `H(s) = num(s)/den(s)`

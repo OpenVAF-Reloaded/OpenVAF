@@ -1046,6 +1046,129 @@ endmodule
     Ok(())
 }
 
+/// The time integral and its initial condition (Verilog-AMS 2023, 4.5.4 and 4.5.5).
+///
+/// A simulator may take the integral at the start of a transient from what the
+/// module stores (the reactive residual of the implicit equation) when it is
+/// evaluated for the initial condition. This must be the integral that the
+/// module continues with.
+fn idt_initial_condition_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module idt_test(in, rst, a, b, c);
+    inout in, rst, a, b, c;
+    electrical in, rst, a, b, c;
+    analog begin
+        I(a) <+ idt(V(in), 0.5);
+        I(b) <+ idt(V(in), 0.25, V(rst));
+        I(c) <+ idtmod(V(in), 0.25, 1.0, -0.5);
+    end
+endmodule
+"#;
+    const OUT: [&str; 3] = ["a", "b", "c"];
+    const EQ: [&str; 3] = ["implicit_equation_0", "implicit_equation_1", "implicit_equation_2"];
+    const IC: [f64; 3] = [0.5, 0.25, 0.25];
+    const INTEGRAND: f64 = 2.0;
+
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_idt_initial_condition_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        // the outputs and the residuals (resistive, reactive) of the three implicit equations
+        let mut eval = |flags: EvalFlags, unknowns: [f64; 3], rst: f64| {
+            sim.clear();
+            sim.set_voltage("in", INTEGRAND);
+            sim.set_voltage("rst", rst);
+            for k in 0..3 {
+                sim.set_voltage(OUT[k], 0.0);
+                sim.set_voltage(EQ[k], unknowns[k]);
+            }
+            instance.eval(&model, &mut sim, flags);
+            instance.load_dae(&model, &mut sim);
+            let out = [0, 1, 2].map(|k| sim.read_residual(OUT[k]).0);
+            let eq = [0, 1, 2].map(|k| sim.read_residual(EQ[k]));
+            let slope = [0, 1, 2].map(|k| sim.read_jacobian(OUT[k], EQ[k]).0);
+            (out, eq, slope)
+        };
+        let close = |x: f64, y: f64| (x - y).abs() < 1e-12;
+
+        // The initial condition: the equations are linear in the unknowns with a slope of one.
+        let (_, eq, _) = eval(EvalFlags::ANALYSIS_IC, [0.0; 3], 0.0);
+        let start = [0, 1, 2].map(|k| -eq[k].0);
+        let (out, at_start, slope) = eval(EvalFlags::ANALYSIS_IC, start, 0.0);
+        for k in 0..3 {
+            assert!(close(at_start[k].0, 0.0), "compact = {compact}, {}: not solved", EQ[k]);
+            assert!(
+                close(out[k], IC[k]),
+                "compact = {compact}, {}: {} for the initial condition, expected {}",
+                OUT[k],
+                out[k],
+                IC[k]
+            );
+            assert!(close(slope[k], 1.0), "compact = {compact}, {}: slope {}", OUT[k], slope[k]);
+        }
+
+        // The integration starts from the integral stored for the initial condition and
+        // the outputs follow the integral, the circular integrator within [-0.5, 0.5).
+        for advance in [0.0, 0.3, 1.7, -2.6] {
+            let unknowns = [0, 1, 2].map(|k| start[k] + advance);
+            let (out, eq, slope) = eval(EvalFlags::empty(), unknowns, 0.0);
+            for k in 0..3 {
+                assert!(
+                    close(eq[k].0, -INTEGRAND),
+                    "compact = {compact}, {} advanced by {advance}: resistive residual {}, \
+                     expected the integrand",
+                    EQ[k],
+                    eq[k].0
+                );
+                assert!(
+                    close(eq[k].1, at_start[k].1 + advance),
+                    "compact = {compact}, {} advanced by {advance}: the stored integral is {}, \
+                     the initial condition stored {}",
+                    EQ[k],
+                    eq[k].1,
+                    at_start[k].1
+                );
+                let integral = IC[k] + advance;
+                let expected = if k == 2 { integral - (integral + 0.5).floor() } else { integral };
+                assert!(
+                    close(out[k], expected),
+                    "compact = {compact}, {} advanced by {advance}: {}, expected {expected}",
+                    OUT[k],
+                    out[k]
+                );
+                assert!(
+                    close(slope[k], 1.0),
+                    "compact = {compact}, {}: slope {}",
+                    OUT[k],
+                    slope[k]
+                );
+            }
+        }
+
+        // A reset returns the output to the initial condition.
+        let advanced = [0, 1, 2].map(|k| start[k] + 1.7);
+        let (_, eq, _) = eval(EvalFlags::empty(), advanced, 1.0);
+        let mut reset = advanced;
+        reset[1] -= eq[1].0;
+        let (out, in_reset, _) = eval(EvalFlags::empty(), reset, 1.0);
+        assert!(close(in_reset[1].0, 0.0), "compact = {compact}: the reset is not solved");
+        assert!(close(out[1], IC[1]), "compact = {compact}: {} during the reset", out[1]);
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1059,6 +1182,7 @@ harness! {
         Test::new("$limit", &test_limit),
         Test::new("noise", &test_noise),
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
+        Test::new("idt_initial_condition", &idt_initial_condition_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("slew", &slew_test),

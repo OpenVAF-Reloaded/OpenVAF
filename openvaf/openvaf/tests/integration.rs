@@ -1059,15 +1059,18 @@ fn laplace_transfer_function_test() -> Result<()> {
     }
 
     const SRC: &str = r#"`include "disciplines.vams"
-module laplace_test(in, a, b, c, d, e);
-    inout in, a, b, c, d, e;
-    electrical in, a, b, c, d, e;
+module laplace_test(in, a, b, c, d, e, f, g, h);
+    inout in, a, b, c, d, e, f, g, h;
+    electrical in, a, b, c, d, e, f, g, h;
     analog begin
         I(a) <+ laplace_nd(V(in), {2, 1}, {1, 3, 1});
         I(b) <+ laplace_zp(V(in), {-3, 0}, {-1, 2, -1, -2});
         I(c) <+ laplace_zd(V(in), {-3.0, 0}, {1.0, 3.0, 1.0});
         I(d) <+ laplace_np(V(in), {1, 2}, {-1, 0, -2, 0});
         I(e) <+ laplace_zp(V(in), {0, 0}, {-1, 0, -4.0, 0});
+        I(f) <+ laplace_nd(V(in), {0, 1}, {2});
+        I(g) <+ laplace_nd(V(in), {1, 2, 3, 4}, {1, 2});
+        I(h) <+ laplace_zp(V(in), {-1, 0, -2, 0}, {-3, 0});
     end
 endmodule
 "#;
@@ -1096,12 +1099,45 @@ endmodule
             mul(acc, factor)
         })
     }
-    let expected: [(&str, &dyn Fn(C) -> C); 5] = [
-        ("a", &|s| div(poly(&[2.0, 1.0], s), poly(&[1.0, 3.0, 1.0], s))),
-        ("b", &|s| div(roots(&[(-3.0, 0.0)], s), roots(&[(-1.0, 2.0), (-1.0, -2.0)], s))),
-        ("c", &|s| div(roots(&[(-3.0, 0.0)], s), poly(&[1.0, 3.0, 1.0], s))),
-        ("d", &|s| div(poly(&[1.0, 2.0], s), roots(&[(-1.0, 0.0), (-2.0, 0.0)], s))),
-        ("e", &|s| div(roots(&[(0.0, 0.0)], s), roots(&[(-1.0, 0.0), (-4.0, 0.0)], s))),
+    // the solution of a x = b
+    fn solve(mut a: Vec<Vec<C>>, mut b: Vec<C>) -> Vec<C> {
+        let n = b.len();
+        let size = |x: C| x.0.hypot(x.1);
+        for col in 0..n {
+            let mut pivot = col;
+            for row in col + 1..n {
+                if size(a[row][col]) > size(a[pivot][col]) {
+                    pivot = row;
+                }
+            }
+            a.swap(col, pivot);
+            b.swap(col, pivot);
+            for row in col + 1..n {
+                let factor = div(a[row][col], a[col][col]);
+                for k in col..n {
+                    a[row][k] = sub(a[row][k], mul(factor, a[col][k]));
+                }
+                b[row] = sub(b[row], mul(factor, b[col]));
+            }
+        }
+        let mut x = vec![(0.0, 0.0); n];
+        for row in (0..n).rev() {
+            let known = (row + 1..n).fold((0.0, 0.0), |acc, k| add(acc, mul(a[row][k], x[k])));
+            x[row] = div(sub(b[row], known), a[row][row]);
+        }
+        x
+    }
+    // the output, the number of unknowns of the filter and its transfer function; the
+    // last three have more zeros than poles
+    let expected: [(&str, usize, &dyn Fn(C) -> C); 8] = [
+        ("a", 2, &|s| div(poly(&[2.0, 1.0], s), poly(&[1.0, 3.0, 1.0], s))),
+        ("b", 2, &|s| div(roots(&[(-3.0, 0.0)], s), roots(&[(-1.0, 2.0), (-1.0, -2.0)], s))),
+        ("c", 2, &|s| div(roots(&[(-3.0, 0.0)], s), poly(&[1.0, 3.0, 1.0], s))),
+        ("d", 2, &|s| div(poly(&[1.0, 2.0], s), roots(&[(-1.0, 0.0), (-2.0, 0.0)], s))),
+        ("e", 2, &|s| div(roots(&[(0.0, 0.0)], s), roots(&[(-1.0, 0.0), (-4.0, 0.0)], s))),
+        ("f", 1, &|s| div(poly(&[0.0, 1.0], s), (2.0, 0.0))),
+        ("g", 3, &|s| div(poly(&[1.0, 2.0, 3.0, 4.0], s), poly(&[1.0, 2.0], s))),
+        ("h", 2, &|s| div(roots(&[(-1.0, 0.0), (-2.0, 0.0)], s), roots(&[(-3.0, 0.0)], s))),
     ];
 
     let root_file: Utf8PathBuf =
@@ -1133,21 +1169,22 @@ endmodule
                 None => (0.0, 0.0),
             }
         };
-        for (k, (out, h)) in expected.iter().enumerate() {
-            // every filter of the module has two states
-            let x0 = format!("implicit_equation_{}", 2 * k);
-            let x1 = format!("implicit_equation_{}", 2 * k + 1);
+        let mut first = 0;
+        for (out, unknowns, h) in expected.iter() {
+            // the unknowns of the filters follow each other
+            let names: Vec<String> =
+                (first..first + unknowns).map(|i| format!("implicit_equation_{i}")).collect();
+            first += unknowns;
             for s in [(0.0, 0.0), (0.0, 0.5), (0.0, 3.0), (0.25, -7.0)] {
-                let (a00, a01) = (entry(&x0, &x0, s), entry(&x0, &x1, s));
-                let (a10, a11) = (entry(&x1, &x0, s), entry(&x1, &x1, s));
-                let (b0, b1) = (entry(&x0, "in", s), entry(&x1, "in", s));
-                let det = sub(mul(a00, a11), mul(a01, a10));
-                let state0 = div(sub(mul(a01, b1), mul(a11, b0)), det);
-                let state1 = div(sub(mul(a10, b0), mul(a00, b1)), det);
-                let got = add(
-                    entry(out, "in", s),
-                    add(mul(entry(out, &x0, s), state0), mul(entry(out, &x1, s), state1)),
-                );
+                let a = names
+                    .iter()
+                    .map(|row| names.iter().map(|col| entry(row, col, s)).collect())
+                    .collect();
+                let b = names.iter().map(|row| sub((0.0, 0.0), entry(row, "in", s))).collect();
+                let x = solve(a, b);
+                let got = names.iter().zip(&x).fold(entry(out, "in", s), |acc, (name, &x)| {
+                    add(acc, mul(entry(out, name, s), x))
+                });
                 let want = h(s);
                 let err = sub(got, want);
                 assert!(

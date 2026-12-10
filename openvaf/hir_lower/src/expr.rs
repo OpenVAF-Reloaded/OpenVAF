@@ -1149,33 +1149,59 @@ impl BodyLoweringCtx<'_, '_, '_> {
         poly.into_iter().map(|(re, _)| re).collect()
     }
 
-    /// Builds a controllable-canonical-form state-space realization of `H(s) = num(s)/den(s)`
-    /// (both ascending-power coefficient lists, `den` non-empty) driven by `input`, and returns
-    /// the algebraic output value `y`.
+    /// Builds a realization of `H(s) = num(s)/den(s)` (both ascending-power coefficient lists,
+    /// `den` non-empty) driven by `input`, and returns the algebraic output value `y`.
+    ///
+    /// `num = quot * den + rem` with a remainder of a lower degree than `den`. The remainder
+    /// over `den` is realized in controllable canonical form. The quotient is a polynomial in
+    /// `s`, empty if `num` is of a lower degree than `den`: its constant is a direct
+    /// feedthrough, and every further power of `s` is one more unknown, the time derivative of
+    /// the one before it.
     fn laplace_state_space(&mut self, input: Value, num: &[Value], den: &[Value]) -> Value {
         let n = den.len() - 1;
         let a_n = den[n];
 
+        let mut rem = num.to_vec();
+        let mut quot = vec![F_ZERO; num.len().saturating_sub(n)];
+        for k in (0..quot.len()).rev() {
+            let q = self.ctx.ins().fdiv(rem[n + k], a_n);
+            quot[k] = q;
+            for i in 0..n {
+                let term = self.ctx.ins().fmul(q, den[i]);
+                rem[i + k] = self.ctx.ins().fsub(rem[i + k], term);
+            }
+        }
+        rem.truncate(n);
+
+        // y = quot(s) u + ...
+        let mut y = F_ZERO;
+        let mut derivative = input;
+        for (k, &q) in quot.iter().enumerate() {
+            if k > 0 {
+                // unknown - ddt(derivative) = 0
+                let idx = self.ctx.intern.implicit_equations.len() as u32;
+                let (eq, unknown) =
+                    self.ctx.implicit_equation(ImplicitEquationKind::LaplaceState(idx));
+                let react = self.ctx.ins().fneg(derivative);
+                self.ctx.def_resist_residual(unknown, eq);
+                self.ctx.def_react_residual(react, eq);
+                derivative = unknown;
+            }
+            let term = self.ctx.ins().fmul(q, derivative);
+            y = self.ctx.ins().fadd(y, term);
+        }
         if n == 0 {
-            // No dynamics: H(s) is a constant gain num[0]/den[0].
-            let b0 = num.first().copied().unwrap_or(F_ZERO);
-            let gain = self.ctx.ins().fdiv(b0, a_n);
-            return self.ctx.ins().fmul(gain, input);
+            return y;
         }
 
         // Normalized (monic) denominator coefficients a_bar_i = den[i] / a_n, i in 0..n.
         let a_bar: Vec<Value> = (0..n).map(|i| self.ctx.ins().fdiv(den[i], a_n)).collect();
 
-        // Direct feedthrough d = num[n] / a_n, present only if num is exactly proper (deg == n).
-        let d = if num.len() == n + 1 { self.ctx.ins().fdiv(num[n], a_n) } else { F_ZERO };
-
-        // c_i = (b_i - d * den[i]) / a_n, i in 0..n, with b_i = num[i] (0 if out of range).
+        // c_i = rem[i] / a_n, i in 0..n (0 if out of range).
         let c: Vec<Value> = (0..n)
             .map(|i| {
-                let b_i = num.get(i).copied().unwrap_or(F_ZERO);
-                let d_a_i = self.ctx.ins().fmul(d, den[i]);
-                let numer = self.ctx.ins().fsub(b_i, d_a_i);
-                self.ctx.ins().fdiv(numer, a_n)
+                let r_i = rem.get(i).copied().unwrap_or(F_ZERO);
+                self.ctx.ins().fdiv(r_i, a_n)
             })
             .collect();
 
@@ -1205,14 +1231,12 @@ impl BodyLoweringCtx<'_, '_, '_> {
             self.ctx.def_react_residual(states[i].1, eq);
         }
 
-        // y = sum_i c_i * x_i + d * u
-        let mut y = F_ZERO;
+        // y += sum_i c_i * x_i
         for i in 0..n {
             let term = self.ctx.ins().fmul(c[i], states[i].1);
             y = self.ctx.ins().fadd(y, term);
         }
-        let du = self.ctx.ins().fmul(d, input);
-        self.ctx.ins().fadd(y, du)
+        y
     }
 
     fn lower_integral(&mut self, kind: IdtKind, args: &[ExprId]) -> Value {

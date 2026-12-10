@@ -221,11 +221,12 @@ impl Body {
         let default = ctx.collect_opt_expr(ast.default());
         let mut entry_stmts = vec![ctx.alloc_stmt_desugared(Stmt::Expr(default))];
 
-        let bounds = ast
-            .constraints()
-            .filter_map(|constraint| {
-                let kind = constraint.kind()?;
-                let val = match constraint.val()? {
+        // A list of values, `from '{"a", "b"}`, is one constraint for every value of it.
+        let mut bounds = Vec::new();
+        for constraint in ast.constraints() {
+            let Some(kind) = constraint.kind() else { continue };
+            for val in constraint.vals() {
+                let val = match val {
                     ast::ConstraintValue::Val(val) => {
                         let val = ctx.collect_expr(val);
                         let stmt = ctx.alloc_stmt_desugared(Stmt::Expr(val));
@@ -249,9 +250,10 @@ impl Body {
                         })
                     }
                 };
-                Some(ParamConstraint { kind, val })
-            })
-            .collect();
+                bounds.push(ParamConstraint { kind, val });
+            }
+        }
+        let bounds: Arc<[ParamConstraint]> = bounds.into();
 
         body.entry_stmts = entry_stmts.into_boxed_slice();
 

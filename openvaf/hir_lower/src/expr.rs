@@ -1161,61 +1161,71 @@ impl BodyLoweringCtx<'_, '_, '_> {
         self.ctx.ins().fadd(y, du)
     }
 
+    /// Lowers `idt` and `idtmod`.
+    ///
+    /// The unknown of the implicit equation is the integral, and the integral is
+    /// what the module stores for the simulator (the reactive residual). While the
+    /// analysis does not integrate (an operating point, the initial condition of a
+    /// transient) the unknown is the initial condition, and the module stores it
+    /// like any other value of the integral: a simulator that takes the integral
+    /// at the start of a transient from that evaluation then starts from the
+    /// initial condition. The initial condition is not looked at again once the
+    /// integration runs.
+    ///
+    /// The circular integrator takes the integral into its range
+    /// `offset <= idtmod < offset + modulus`: the unknown itself is not limited.
     fn lower_integral(&mut self, kind: IdtKind, args: &[ExprId]) -> Value {
         let (equation, val) = self.ctx.implicit_equation(ImplicitEquationKind::Idt(kind));
 
-        let mut enable_integral = self.ctx.use_param(ParamKind::EnableIntegration);
-        if kind.has_assert() {
-            enable_integral = self.lower_select_with(
-                enable_integral,
-                |mut s| {
-                    let assert = s.lower_expr(args[2]);
-                    s.ctx.ins().feq(assert, F_ZERO)
-                },
-                |_| FALSE,
-            )
-        }
-
-        let residual = self.lower_multi_select(enable_integral, |mut ctx, branch| {
-            if branch {
-                if kind.has_modulus() {
-                    let modulus = ctx.lower_expr(args[2]);
-                    let (min, max) = if kind.has_offset() {
-                        let offset = ctx.lower_expr(args[3]);
-                        (offset, ctx.ctx.ins().fadd(offset, modulus))
-                    } else {
-                        (F_ZERO, modulus)
-                    };
-                    let too_large = ctx.ctx.ins().fgt(val, max);
-                    ctx.lower_multi_select(too_large, |mut ctx, too_large| {
-                        if too_large {
-                            [ctx.ctx.ins().fsub(val, min), F_ZERO]
-                        } else {
-                            let too_small = ctx.ctx.ins().flt(val, min);
-                            ctx.lower_multi_select(too_small, |mut ctx, too_small| {
-                                if too_small {
-                                    [ctx.ctx.ins().fsub(val, min), F_ZERO]
-                                } else {
-                                    let arg = ctx.lower_expr(args[0]);
-                                    [ctx.ctx.ins().fneg(arg), val]
-                                }
-                            })
-                        }
-                    })
-                } else {
+        let enable_integral = self.ctx.use_param(ParamKind::EnableIntegration);
+        let residual = self.lower_multi_select(enable_integral, |mut ctx, enabled| {
+            if !enabled {
+                let ic = if kind.has_ic() { ctx.lower_expr(args[1]) } else { F_ZERO };
+                return [ctx.ctx.ins().fsub(val, ic), val];
+            }
+            if !kind.has_assert() {
+                let arg = ctx.lower_expr(args[0]);
+                return [ctx.ctx.ins().fneg(arg), val];
+            }
+            let assert = ctx.lower_expr(args[2]);
+            let integrate = ctx.ctx.ins().feq(assert, F_ZERO);
+            ctx.lower_multi_select(integrate, |mut ctx, integrate| {
+                if integrate {
                     let arg = ctx.lower_expr(args[0]);
                     [ctx.ctx.ins().fneg(arg), val]
+                } else {
+                    // a reset during the integration, as it was
+                    let ic = ctx.lower_expr(args[1]);
+                    [ctx.ctx.ins().fsub(val, ic), F_ZERO]
                 }
-            } else {
-                let ic = if kind.has_ic() { ctx.lower_expr(args[1]) } else { F_ZERO };
-                [ctx.ctx.ins().fsub(val, ic), F_ZERO]
-            }
+            })
         });
 
         self.ctx.def_resist_residual(residual[0], equation);
         self.ctx.def_react_residual(residual[1], equation);
 
-        val
+        if !kind.has_modulus() {
+            return val;
+        }
+
+        // offset + (integral - offset) modulo modulus, the modulo that is never negative
+        let modulus = self.lower_expr(args[2]);
+        let offset = if kind.has_offset() { self.lower_expr(args[3]) } else { F_ZERO };
+        let distance = self.ctx.ins().fsub(val, offset);
+        let turns = self.ctx.ins().fdiv(distance, modulus);
+        let turns = self.ctx.ins().floor(turns);
+        let whole = self.ctx.ins().fmul(turns, modulus);
+        let rem = self.ctx.ins().fsub(distance, whole);
+        // rounding can leave the remainder one ulp outside of [0, modulus)
+        let below = self.ctx.ins().flt(rem, F_ZERO);
+        let [rem] = self.lower_multi_select(below, |ctx, below| {
+            [if below { ctx.ctx.ins().fadd(rem, modulus) } else { rem }]
+        });
+        let above = self.ctx.ins().fge(rem, modulus);
+        let [rem] = self.lower_multi_select(above, |ctx, above| {
+            [if above { ctx.ctx.ins().fsub(rem, modulus) } else { rem }]
+        });
+        self.ctx.ins().fadd(rem, offset)
     }
 
     pub fn resolved_ty(&self, expr: ExprId) -> Type {

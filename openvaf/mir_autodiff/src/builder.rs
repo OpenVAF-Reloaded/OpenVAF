@@ -558,9 +558,8 @@ impl<'a, 'u> DerivativeBuilder<'a, 'u> {
             //            Opcode::Exp => res,
             Opcode::Exp => self.ins().exp(arg0),
 
-            // hypot(x,y) -> (x' + y')/2hypot(x,y)
             // sqrt(x) -> 1/2sqrt(x)
-            Opcode::Hypot | Opcode::Sqrt => self.ins().fmul(F_TWO, res),
+            Opcode::Sqrt => self.ins().fmul(F_TWO, res),
             // ln(x) -> 1/x
             Opcode::Ln => arg0,
             // log(x) -> log(e)/x
@@ -910,11 +909,26 @@ impl<'a, 'u> DerivativeBuilder<'a, 'u> {
                 }
             }
 
+            // hypot(x,y) -> (x*x' + y*y')/hypot(x,y)
             Opcode::Hypot => {
                 let dlhs = arg_derivative(self, 0);
                 let drhs = arg_derivative(self, 1);
-                let sum = self.ins().fadd(dlhs, drhs);
-                self.ins().fdiv(sum, cache[0].unwrap_unchecked())
+                let lhs = match dlhs {
+                    F_ZERO => F_ZERO,
+                    F_ONE => arg0,
+                    _ => self.ins().fmul(arg0, dlhs),
+                };
+                let rhs = match drhs {
+                    F_ZERO => F_ZERO,
+                    F_ONE => arg1,
+                    _ => self.ins().fmul(arg1, drhs),
+                };
+                let top = match (lhs, rhs) {
+                    (F_ZERO, F_ZERO) => return,
+                    (F_ZERO, top) | (top, F_ZERO) => top,
+                    _ => self.ins().fadd(lhs, rhs),
+                };
+                self.ins().fdiv(top, res)
             }
             Opcode::Br | Opcode::Jmp | Opcode::Phi | Opcode::Exit  => unreachable!(),
         };

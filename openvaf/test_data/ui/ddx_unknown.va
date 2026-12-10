@@ -1,0 +1,33 @@
+`include "disciplines.va"
+
+// The second argument of ddx must be a branch current, a node voltage or
+// $temperature. Everything else is an error.
+module ddx_unknown(a, c);
+    inout a, c;
+    electrical a, c;
+    parameter real p = 1.0;
+    real x, vgs;
+
+    analog function real twice;
+        input u;
+        real u;
+        twice = 2.0 * u;
+    endfunction
+
+    analog begin
+        vgs = V(a, c);
+        x = ddx(vgs * vgs, vgs);
+        x = ddx(vgs * vgs, 1.0);
+        x = ddx(vgs * vgs, p);
+        x = ddx(vgs * vgs, 2 * V(a));
+        x = ddx(vgs * vgs, twice(vgs));
+        x = ddx(vgs * vgs, sin(vgs));
+        x = ddx(vgs * vgs, $vt);
+        x = ddx(vgs * vgs, $abstime);
+
+        // these are accepted
+        x = ddx(vgs * vgs, V(a));
+        x = ddx(vgs * vgs, $temperature);
+        I(a, c) <+ x;
+    end
+endmodule

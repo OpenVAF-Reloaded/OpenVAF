@@ -796,7 +796,6 @@ impl<'a, 'u> DerivativeBuilder<'a, 'u> {
             | Opcode::Iand
             | Opcode::Ior
             | Opcode::Clog2
-            | Opcode::Frem
             | Opcode::Floor
             | Opcode::Ceil
             | Opcode::Bnot
@@ -822,6 +821,25 @@ impl<'a, 'u> DerivativeBuilder<'a, 'u> {
             Opcode::Fneg  => {
                 let arg = arg_derivative(self, 0);
                 self.ins().fneg(arg)
+            }
+
+            // x % y = x - trunc(x/y)*y -> x' - trunc(x/y)*y'
+            // where trunc(x/y) = (x - x % y)/y
+            Opcode::Frem => {
+                let dlhs = arg_derivative(self, 0);
+                let drhs = arg_derivative(self, 1);
+                if drhs == F_ZERO {
+                    dlhs
+                } else {
+                    let whole = self.ins().fsub(arg0, res);
+                    let quot = self.ins().fdiv(whole, arg1);
+                    let prod = if drhs == F_ONE { quot } else { self.ins().fmul(quot, drhs) };
+                    if dlhs == F_ZERO {
+                        self.ins().fneg(prod)
+                    } else {
+                        self.ins().fsub(dlhs, prod)
+                    }
+                }
             }
 
             Opcode::OptBarrier

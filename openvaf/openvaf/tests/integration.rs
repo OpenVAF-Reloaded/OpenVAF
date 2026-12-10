@@ -1046,6 +1046,35 @@ endmodule
     Ok(())
 }
 
+/// A function that passes the type check and that cannot be compiled into
+/// equations ends the compilation with an error, with and without -s.
+fn unsupported_in_equations_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const CALLS: [&str; 4] = [
+        r#"V(a, b) <+ ac_stim("ac", 2.0, 0.5);"#,
+        r#"x = ac_stim();"#,
+        r#"I(a, b) <+ noise_table({1, 2, 10, 3}, "n");"#,
+        r#"I(a, b) <+ noise_table_log({1, 2, 10, 3}, "n");"#,
+    ];
+    for (k, call) in CALLS.iter().enumerate() {
+        let src = format!(
+            "`include \"disciplines.vams\"\nmodule test(a, b);\n    inout a, b;\n    \
+             electrical a, b;\n    real x;\n    analog begin\n        x = 0.0;\n        \
+             {call}\n        I(a, b) <+ (1e-3 + x) * V(a, b);\n    end\nendmodule\n"
+        );
+        let root_file: Utf8PathBuf = Utf8PathBuf::try_from(std::env::temp_dir())?
+            .join(format!("openvaf_unsupported_in_equations_test_{k}.va"));
+        std::fs::write(&root_file, src)?;
+        for compact in [true, false] {
+            assert!(!compiles(&root_file, compact), "compact = {compact}: {call} compiled");
+        }
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1059,6 +1088,7 @@ harness! {
         Test::new("$limit", &test_limit),
         Test::new("noise", &test_noise),
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
+        Test::new("unsupported_in_equations", &unsupported_in_equations_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("slew", &slew_test),

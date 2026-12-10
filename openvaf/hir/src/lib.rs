@@ -35,6 +35,7 @@ use salsa::InternKey;
 use smol_str::SmolStr;
 use syntax::ast;
 pub use syntax::name::Name;
+use syntax::sourcemap::FileSpan;
 
 pub use crate::attributes::AstCache;
 pub use crate::body::{
@@ -172,6 +173,28 @@ impl Module {
         Body::new(DefWithBodyId::ModuleId { initial: false, module: self.id }, db)
     }
 
+    /// The calls to the built-in functions selected by `which` in the analog
+    /// blocks and the analog functions of this module, with their place in
+    /// the source
+    pub fn builtin_calls(
+        &self,
+        db: &CompilationDB,
+        which: impl Fn(BuiltIn) -> bool,
+    ) -> Vec<(BuiltIn, FileSpan)> {
+        let mut calls = Vec::new();
+        let (scope, def_map) = Scope::Module(*self).def_map_and_scope(db);
+        for def in def_map[scope].declarations.values() {
+            if let ScopeDefItem::FunctionId(function) = *def {
+                calls.extend(builtin_calls(db, function.into(), &which));
+            }
+        }
+        for initial in [true, false] {
+            let def = DefWithBodyId::ModuleId { initial, module: self.id };
+            calls.extend(builtin_calls(db, def, &which));
+        }
+        calls
+    }
+
     // todo: just temporary for VAE, this needs to be cleaned up
     pub fn lookup_var(
         &self,
@@ -237,6 +260,33 @@ impl Function {
     pub fn body(&self, db: &CompilationDB) -> Body {
         Body::new(self.id.into(), db)
     }
+}
+
+/// The calls to the built-in functions selected by `which` in a body, in the
+/// order of the source
+fn builtin_calls(
+    db: &CompilationDB,
+    def: DefWithBodyId,
+    which: &dyn Fn(BuiltIn) -> bool,
+) -> Vec<(BuiltIn, FileSpan)> {
+    let root_file = db.compilation_unit().root_file();
+    let parse = db.parse(root_file);
+    let sm = db.sourcemap(root_file);
+    let body_sm = db.body_source_map(def);
+    let mut calls: Vec<_> = db
+        .inference_result(def)
+        .resolved_calls
+        .iter()
+        .filter_map(|(&expr, fun)| match fun {
+            inference::ResolvedFun::BuiltIn(builtin) if which(*builtin) => {
+                let src = body_sm.expr_map_back[expr].as_ref()?;
+                Some((*builtin, parse.to_file_span(src.range(), &sm)))
+            }
+            _ => None,
+        })
+        .collect();
+    calls.sort_by_key(|(_, span)| (span.file, span.range.start()));
+    calls
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

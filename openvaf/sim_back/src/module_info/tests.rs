@@ -326,3 +326,72 @@ fn bus_port_forms() {
     "#]]
     .assert_eq(&res);
 }
+
+/// Functions that pass the type check and that this back end has no equations for
+/// are refused here: the lowering has no way to report them.
+#[test]
+fn functions_without_equations() {
+    let src = indoc! {r#"
+        `include "disciplines.vams"
+        module test(a, b);
+            inout a, b;
+            electrical a, b;
+            real x;
+            analog function real stim;
+                input u;
+                real u;
+                stim = u * ac_stim();
+            endfunction
+            analog begin
+                x = stim(2.0);
+                V(a, b) <+ ac_stim("ac", 2.0, 0.5);
+                I(a, b) <+ noise_table({1, 2, 10, 3}, "n") + noise_table_log({1, 2, 10, 3});
+                I(a, b) <+ white_noise(1e-20, "w") + flicker_noise(1e-20, 1.0, "f");
+            end
+        endmodule
+    "#};
+    let db = CompilationDB::new_virtual(src).unwrap();
+    let mut buf = Buffer::no_color();
+    let modules = {
+        let mut sink = ConsoleSink::buffer(&db, &mut buf);
+        sink.annonymize_paths();
+        super::collect_modules(&db, false, &mut sink)
+    };
+    assert!(modules.is_none());
+    expect_test::expect![[r#"
+        error: function 'ac_stim' is currently not supported by OpenVAF
+          --> /root.va:9:20
+          |
+        9 |         stim = u * ac_stim();
+          |                    ^^^^^^^^^ unsupported function
+          |
+          = help: OSDI has no small-signal stimulus that a module could set
+
+        error: function 'ac_stim' is currently not supported by OpenVAF
+           --> /root.va:13:20
+           |
+        13 |         V(a, b) <+ ac_stim("ac", 2.0, 0.5);
+           |                    ^^^^^^^^^^^^^^^^^^^^^^^ unsupported function
+           |
+           = help: OSDI has no small-signal stimulus that a module could set
+
+        error: function 'noise_table' is currently not supported by OpenVAF
+           --> /root.va:14:20
+           |
+        14 |         I(a, b) <+ noise_table({1, 2, 10, 3}, "n") + noise_table_log({1, 2, 10, 3});
+           |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported function
+           |
+           = help: noise tables are not implemented
+
+        error: function 'noise_table_log' is currently not supported by OpenVAF
+           --> /root.va:14:54
+           |
+        14 |         I(a, b) <+ noise_table({1, 2, 10, 3}, "n") + noise_table_log({1, 2, 10, 3});
+           |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported function
+           |
+           = help: noise tables are not implemented
+
+        error: could not compile `root.va` due to 4 previous errors
+
+    "#]].assert_eq(&String::from_utf8(buf.into_inner()).unwrap());
+}

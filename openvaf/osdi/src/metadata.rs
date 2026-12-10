@@ -1,45 +1,48 @@
 use core::ptr::NonNull;
 use std::iter::once;
 
-use hir::{CompilationDB, ParamSysFun, Type};
+use hir::{CompilationDB, GlobalEvent, ParamSysFun, Type};
 use hir_def::db::HirDefDB;
 use hir_def::ndatable::NDATable;
-use hir_lower::{CurrentKind, ParamKind};
+use hir_def::DisciplineSlot;
+use hir_lower::{CurrentKind, HiddenStateKey, ImplicitEquation, ParamKind};
 use lasso::{Rodeo, Spur};
 use llvm_sys::core::{
     LLVMConstArray2, LLVMConstInt, LLVMConstPtrToInt, LLVMGetArrayLength2, LLVMGetDataLayoutStr,
-    LLVMGetElementType, LLVMGetUndef,
+    LLVMGetElementType, LLVMGetIntTypeWidth, LLVMGetUndef,
 };
 use llvm_sys::prelude::LLVMValueRef;
 use llvm_sys::target::{
     LLVMABISizeOfType, LLVMByteOrder, LLVMByteOrdering, LLVMCreateTargetData, LLVMOffsetOfElement,
-    LLVMTargetDataRef,
+    LLVMPointerSize, LLVMTargetDataRef,
 };
 use llvm_sys::LLVMValue;
-use mir::{ValueDef, F_ZERO};
+use mir::F_ZERO;
 use mir_llvm::CodegenCx;
-use sim_back::dae::{MatrixEntry, NoiseSourceKind, ResidualNatureKind};
+use sim_back::dae::{NoiseSourceKind, ResidualNatureKind};
 use sim_back::SimUnknownKind;
 use smol_str::SmolStr;
 use stdx::iter::zip;
 
 use crate::compilation_unit::{OsdiCompilationUnit, OsdiModule};
 use crate::inst_data::{
-    OsdiInstanceParam, COLLAPSED, JACOBIAN_PTR_REACT, JACOBIAN_PTR_RESIST, NODE_MAPPING, STATE_IDX,
+    EvalOutput, OsdiInstanceParam, COLLAPSED, JACOBIAN_PTR_REACT, JACOBIAN_PTR_RESIST,
+    NODE_MAPPING, STATE_IDX, TEMPERATURE,
 };
 use crate::load::JacobianLoadType;
-use crate::metadata::osdi_0_4::{
-    OsdiDescriptor, OsdiJacobianEntry, OsdiNatureRef, OsdiNode, OsdiNodePair, OsdiNoiseSource,
-    OsdiParamOpvar, OsdiTys, JACOBIAN_ENTRY_REACT, JACOBIAN_ENTRY_REACT_CONST,
-    JACOBIAN_ENTRY_RESIST, JACOBIAN_ENTRY_RESIST_CONST, MODULEFLAG_ABSTIME, NATREF_DISCIPLINE_FLOW,
-    NATREF_DISCIPLINE_POTENTIAL, NATREF_NONE, NOISE_TYPE_FLICKER, NOISE_TYPE_TABLE,
-    NOISE_TYPE_WHITE, PARA_KIND_INST, PARA_KIND_MODEL, PARA_KIND_OPVAR, PARA_TY_INT, PARA_TY_REAL,
-    PARA_TY_STR,
+use crate::metadata::osdi_0_5::{
+    OsdiAbsDelay, OsdiDescriptor, OsdiJacobianEntry, OsdiJacobianValue, OsdiNode, OsdiNodePair,
+    OsdiNoiseSource, OsdiParamOpvar, OsdiTransition, OsdiTys, JACOBIAN_ENTRY_REACT,
+    JACOBIAN_ENTRY_REACT_CONST, JACOBIAN_ENTRY_REACT_WEAK_CONST, JACOBIAN_ENTRY_RESIST,
+    JACOBIAN_ENTRY_RESIST_CONST, JACOBIAN_ENTRY_RESIST_WEAK_CONST, MODULEFLAG_ABSTIME,
+    MODULEFLAG_COMPACT, MODULEFLAG_FINAL_STEP, MODULEFLAG_HIDDEN_STATE, MODULEFLAG_INITIAL_STEP,
+    NOISE_TYPE_FLICKER, NOISE_TYPE_TABLE, NOISE_TYPE_WHITE, PARA_KIND_INST, PARA_KIND_MODEL,
+    PARA_KIND_OPVAR, PARA_TY_INT, PARA_TY_REAL, PARA_TY_STR,
 };
 use crate::ty_len;
 
 #[allow(unused_parens, dead_code)]
-pub mod osdi_0_4;
+pub mod osdi_0_5;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
 pub struct OsdiLimFunction {
@@ -53,7 +56,7 @@ impl OsdiLimFunction {
         ctx: &CodegenCx<'_, 'll>,
         tys: &'ll OsdiTys,
     ) -> &'ll llvm_sys::LLVMValue {
-        osdi_0_4::OsdiLimFunction {
+        osdi_0_5::OsdiLimFunction {
             name: ctx.literals.resolve(&self.name).to_owned(),
             num_args: self.num_args,
             func_ptr: ctx.const_null_ptr(),
@@ -62,7 +65,7 @@ impl OsdiLimFunction {
     }
 }
 
-impl osdi_0_4::OsdiAttributeValue {
+impl osdi_0_5::OsdiAttributeValue {
     pub fn to_ll_val<'ll>(
         &self,
         ctx: &CodegenCx<'_, 'll>,
@@ -72,8 +75,9 @@ impl osdi_0_4::OsdiAttributeValue {
         let ty = tys.osdi_attribute_value;
         unsafe {
             // TODO: handle endianness. Currently works for little endian (PC, x86 & arm64 MACS).
-            // Array elements are i64 or larger. When lowering integers/pointers/doubles that are
-            // smaller than the array element this is wrong on big endian.
+            // Array elements are pointer-sized integers (or smaller if the union's alignment
+            // is smaller). Lowering integers smaller than an element and splitting doubles
+            // into several elements assumes little endian.
             // Check target (it must be little endian)
             let data_layout = LLVMGetDataLayoutStr(NonNull::from(ctx.llmod).as_ptr());
             let target_data = LLVMCreateTargetData(data_layout);
@@ -85,13 +89,17 @@ impl osdi_0_4::OsdiAttributeValue {
             let raw_ty = NonNull::from(ty).as_ptr();
             // Get array length
             let len = LLVMGetArrayLength2(raw_ty);
-            // Get array member size in bytes
+            // Get array member type and its size in bits
             let elem_ty = LLVMGetElementType(raw_ty);
-            // Element size is >= entry size
+            let elem_bits = LLVMGetIntTypeWidth(elem_ty);
             // Initializer array with undef values
             let mut elems = vec![LLVMGetUndef(elem_ty); len as usize];
             match self {
-                osdi_0_4::OsdiAttributeValue::String(s) => {
+                osdi_0_5::OsdiAttributeValue::String(s) => {
+                    // A pointer must fit exactly into one array element, a pointer cannot be
+                    // converted to a wider integer in a static initializer (e.g. on wasm32)
+                    let ptr_bits = 8 * LLVMPointerSize(target_data);
+                    assert_eq!(elem_bits, ptr_bits, "union element is not pointer-sized");
                     // Constant global string
                     let llval = ctx.const_str_uninterned(s);
                     let valref = llval as *const LLVMValue as LLVMValueRef;
@@ -100,15 +108,17 @@ impl osdi_0_4::OsdiAttributeValue {
                     // Fill initializer array
                     elems[0] = ptr_as_int;
                 }
-                osdi_0_4::OsdiAttributeValue::Real(f) => {
-                    // Real number
+                osdi_0_5::OsdiAttributeValue::Real(f) => {
+                    // Real number, split into array elements (least significant first)
                     let ipat = f.to_bits();
-                    // Create array entry
-                    let entry = LLVMConstInt(elem_ty, ipat, 0);
-                    // Fill initializer array
-                    elems[0] = entry;
+                    let n = (64 / elem_bits) as usize;
+                    assert!(n >= 1 && n <= elems.len(), "union too small for a double");
+                    for (k, elem) in elems.iter_mut().take(n).enumerate() {
+                        // LLVMConstInt truncates to the element width
+                        *elem = LLVMConstInt(elem_ty, ipat >> (k as u32 * elem_bits), 0);
+                    }
                 }
-                osdi_0_4::OsdiAttributeValue::Integer(i) => {
+                osdi_0_5::OsdiAttributeValue::Integer(i) => {
                     // Integer (i32)
                     let entry = LLVMConstInt(elem_ty, *i as i64 as u64, 0);
                     // Fill initializer array
@@ -119,6 +129,52 @@ impl osdi_0_4::OsdiAttributeValue {
             // Construct array
             &*LLVMConstArray2(elem_ty, elems.as_mut_ptr(), len)
         }
+    }
+}
+
+/// Checks that the LLVM layout of `OsdiAttribute` matches the C layout and
+/// returns the C alignment of `OsdiAttribute`.
+///
+/// The union `OsdiAttributeValue` is lowered as an array of at most
+/// pointer-sized integers. When pointers are narrower than the union's C
+/// alignment (e.g. wasm32 with 8-byte aligned doubles) the LLVM type is less
+/// aligned than the C type, so arrays of `OsdiAttribute` must get the C
+/// alignment explicitly.
+pub fn osdi_attribute_c_align(
+    cx: &CodegenCx<'_, '_>,
+    tys: &OsdiTys<'_>,
+    target_data: LLVMTargetDataRef,
+) -> u32 {
+    fn round_up(x: u64, align: u64) -> u64 {
+        x.div_ceil(align) * align
+    }
+    unsafe {
+        let align = |ty: &llvm_sys::LLVMType| {
+            llvm_sys::target::LLVMABIAlignmentOfType(target_data, NonNull::from(ty).as_ptr()) as u64
+        };
+        let size =
+            |ty: &llvm_sys::LLVMType| LLVMABISizeOfType(target_data, NonNull::from(ty).as_ptr());
+        let (ptr, int, double) = (cx.ty_ptr(), cx.ty_int(), cx.ty_double());
+
+        // C layout of struct OsdiAttribute { char *name; uint32_t value_type; OsdiAttributeValue value; }
+        let union_align = align(ptr).max(align(int)).max(align(double));
+        let union_size = round_up(size(ptr).max(size(int)).max(size(double)), union_align);
+        let value_off = round_up(round_up(size(ptr), align(int)) + size(int), union_align);
+        let struct_align = align(ptr).max(align(int)).max(union_align);
+        let struct_size = round_up(value_off + union_size, struct_align);
+
+        let attr = NonNull::from(tys.osdi_attribute).as_ptr();
+        assert_eq!(
+            LLVMOffsetOfElement(target_data, attr, 2),
+            value_off,
+            "OsdiAttribute.value offset differs from C"
+        );
+        assert_eq!(
+            LLVMABISizeOfType(target_data, attr),
+            struct_size,
+            "OsdiAttribute size differs from C"
+        );
+        struct_align as u32
     }
 }
 
@@ -247,21 +303,6 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
             .collect()
     }
 
-    fn is_const(&self, entry: &MatrixEntry, reactive: bool) -> bool {
-        let entry = if reactive { entry.react } else { entry.resist };
-        match self.module.eval.dfg.value_def(entry) {
-            ValueDef::Result(_, _) => false,
-            ValueDef::Param(param) => self
-                .module
-                .intern
-                .params
-                .get_index(param)
-                .map_or(true, |(kind, _)| !kind.op_dependent()),
-            ValueDef::Const(_) => true,
-            ValueDef::Invalid => unreachable!(),
-        }
-    }
-
     pub fn jacobian_entries(&self, target_data: &LLVMTargetDataRef) -> Vec<OsdiJacobianEntry> {
         let OsdiCompilationUnit { inst_data, module, .. } = self;
         let mut jacobian_ptr_react_offset = unsafe {
@@ -271,21 +312,32 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                 JACOBIAN_PTR_REACT,
             )
         } as u32;
+        // Stride of the reactive Jacobian pointer array (4 bytes on wasm32)
+        let ptr_size = unsafe { llvm_sys::target::LLVMPointerSize(*target_data) };
 
         module
             .dae_system
             .jacobian
             .iter()
-            .map(|entry| {
+            .zip(module.jacobian_constness.iter())
+            .map(|(entry, constness)| {
                 let mut flags = 0;
                 let mut react_ptr_off = u32::MAX;
 
-                if self.is_const(entry, false) {
+                if constness.resist_const {
                     flags |= JACOBIAN_ENTRY_RESIST_CONST
                 }
 
-                if self.is_const(entry, true) {
+                if constness.react_const {
                     flags |= JACOBIAN_ENTRY_REACT_CONST
+                }
+
+                if constness.resist_weak_const {
+                    flags |= JACOBIAN_ENTRY_RESIST_WEAK_CONST
+                }
+
+                if constness.react_weak_const {
+                    flags |= JACOBIAN_ENTRY_REACT_WEAK_CONST
                 }
 
                 if entry.resist != F_ZERO {
@@ -295,7 +347,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                 if entry.react != F_ZERO {
                     flags |= JACOBIAN_ENTRY_REACT;
                     react_ptr_off = jacobian_ptr_react_offset;
-                    jacobian_ptr_react_offset += 8;
+                    jacobian_ptr_react_offset += ptr_size;
                 }
                 OsdiJacobianEntry {
                     nodes: OsdiNodePair { node_1: entry.row.into(), node_2: entry.col.into() },
@@ -326,10 +378,108 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
             .collect()
     }
 
-    pub fn unknown_residual_natures(
+    // Flags (model/instance, real) and byte offset of a Jacobian entry value,
+    // offset is u32::MAX if there is no such value
+    fn jacobian_value_loc(
         &self,
-        db: &CompilationDB,
-    ) -> (Vec<OsdiNatureRef>, Vec<OsdiNatureRef>) {
+        output: Option<EvalOutput>,
+        target_data: &LLVMTargetDataRef,
+    ) -> (u32, u32) {
+        let OsdiCompilationUnit { inst_data, model_data, module, .. } = self;
+        let Some(output) = output else {
+            return (0, u32::MAX);
+        };
+        let (from_model, elem) = match output {
+            EvalOutput::Calculated(slot) => (false, inst_data.eval_output_slot_elem(slot)),
+            EvalOutput::Cache(slot) => (false, inst_data.cache_slot_elem(slot)),
+            EvalOutput::Const(val, _) => {
+                (false, inst_data.const_slot_elem(inst_data.const_slot(val).unwrap()))
+            }
+            EvalOutput::Param(param) => match *module.intern.params.get_index(param).unwrap().0 {
+                ParamKind::Param(param) => {
+                    match inst_data.param_elem(OsdiInstanceParam::User(param)) {
+                        Some(elem) => (false, elem),
+                        None => (true, model_data.param_elem(param).unwrap()),
+                    }
+                }
+                ParamKind::ParamSysFun(func) => {
+                    (false, inst_data.param_elem(OsdiInstanceParam::Builtin(func)).unwrap())
+                }
+                ParamKind::Temperature => (false, TEMPERATURE),
+                _ => unreachable!(),
+            },
+        };
+        let (ty, kind) = if from_model {
+            (model_data.ty, PARA_KIND_MODEL)
+        } else {
+            (inst_data.ty, PARA_KIND_INST)
+        };
+        let off = unsafe { LLVMOffsetOfElement(*target_data, NonNull::from(ty).as_ptr(), elem) };
+        (kind | PARA_TY_REAL, off as u32)
+    }
+
+    pub fn jacobian_values(&self, target_data: &LLVMTargetDataRef) -> Vec<OsdiJacobianValue> {
+        self.inst_data
+            .jacobian
+            .iter()
+            .map(|entry| {
+                let (resist_flags, resist_off) = self.jacobian_value_loc(entry.resist, target_data);
+                let (react_flags, react_off) = self.jacobian_value_loc(entry.react, target_data);
+                OsdiJacobianValue { resist_flags, react_flags, resist_off, react_off }
+            })
+            .collect()
+    }
+
+    pub fn absdelays(&self, target_data: &LLVMTargetDataRef) -> Vec<OsdiAbsDelay> {
+        let OsdiCompilationUnit { inst_data, module, .. } = self;
+        let find_node = |eq: ImplicitEquation| -> u32 {
+            module
+                .dae_system
+                .unknowns
+                .index(&SimUnknownKind::Implicit(eq))
+                .map_or(u32::MAX, u32::from)
+        };
+        module
+            .intern
+            .absdelay_equations
+            .iter()
+            .enumerate()
+            .map(|(i, &(eq_y, eq_z, _))| OsdiAbsDelay {
+                y_node: find_node(eq_y),
+                z_node: find_node(eq_z),
+                td_offset: inst_data.delay_time_offset(i, target_data).unwrap_or(u32::MAX),
+                maxdelay_offset: inst_data.delay_max_offset(i, target_data).unwrap_or(u32::MAX),
+            })
+            .collect()
+    }
+
+    pub fn transitions(&self, target_data: &LLVMTargetDataRef) -> Vec<OsdiTransition> {
+        let inst_data = &self.inst_data;
+        (0..inst_data.num_transitions)
+            .map(|i| {
+                let [tbegin_offset, tr_offset, tf_offset, time_tol_offset, output_offset] =
+                    inst_data.transition_offsets(i, target_data);
+                let input = |pending| {
+                    inst_data.hidden_state_offset(
+                        HiddenStateKey::Transition(i),
+                        pending,
+                        target_data,
+                    )
+                };
+                OsdiTransition {
+                    tbegin_offset,
+                    tr_offset,
+                    tf_offset,
+                    time_tol_offset,
+                    input_pending_offset: input(true),
+                    input_accepted_offset: input(false),
+                    output_offset,
+                }
+            })
+            .collect()
+    }
+
+    pub fn unknown_residual_natures(&self, db: &CompilationDB) -> (Vec<u32>, Vec<u32>) {
         let mut uvec = Vec::new();
         let mut rvec = Vec::new();
         for (idx, &unknown) in self.module.dae_system.unknowns.iter_enumerated() {
@@ -408,6 +558,18 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     module_flags |= MODULEFLAG_ABSTIME;
                 }
             });
+            // set even without full Verilog-A event semantics (bodies run in every
+            // evaluation), the simulator may still want to signal the steps
+            module.info.module.analog_block(db).global_events().for_each(|event| match event {
+                GlobalEvent::InitialStep => module_flags |= MODULEFLAG_INITIAL_STEP,
+                GlobalEvent::FinalStep => module_flags |= MODULEFLAG_FINAL_STEP,
+            });
+            if !module.hidden_state.is_empty() {
+                module_flags |= MODULEFLAG_HIDDEN_STATE;
+            }
+            if module.compact {
+                module_flags |= MODULEFLAG_COMPACT;
+            }
 
             OsdiDescriptor {
                 name: module.info.module.name(db),
@@ -466,6 +628,13 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                 noise_source_type,
                 load_noise_params: self.load_noise_params(),
                 module_flags,
+                absdelay_count: module.intern.absdelay_equations.len() as u32,
+                absdelays: self.absdelays(target_data),
+                jacobian_values: self.jacobian_values(target_data),
+                accept: self.accept(),
+                transition_count: self.inst_data.num_transitions,
+                transitions: self.transitions(target_data),
+                discontinuity_offset: self.inst_data.discontinuity_offset(target_data),
             }
         }
     }
@@ -488,12 +657,13 @@ fn sim_unknown_info(
     unknown: SimUnknownKind,
     residual_nature_kind: ResidualNatureKind,
     db: &CompilationDB,
-) -> (String, String, String, bool, OsdiNatureRef, OsdiNatureRef) {
+) -> (String, String, String, bool, u32, u32) {
     let name;
     let discipline;
     let is_flow;
-    let mut unknown_nature = OsdiNatureRef { ref_type: NATREF_NONE, index: u32::MAX };
-    let mut residual_nature = OsdiNatureRef { ref_type: NATREF_NONE, index: u32::MAX };
+    // natures table indices, u32::MAX if no nature
+    let mut unknown_nature = u32::MAX;
+    let mut residual_nature = u32::MAX;
 
     match unknown {
         SimUnknownKind::KirchoffLaw(node) => {
@@ -508,7 +678,13 @@ fn sim_unknown_info(
             } else {
                 format!("flow({})", &hi.name(db))
             };
-            discipline = Some(hi.discipline(db));
+            // natureless disciplines are skipped for access functions: use the discipline that
+            // has a flow nature
+            let hi_discipline = hi.discipline(db);
+            discipline = match lo {
+                Some(lo) if hi_discipline.flow(db).is_none() => Some(lo.discipline(db)),
+                _ => Some(hi_discipline),
+            };
             is_flow = true;
         }
         SimUnknownKind::Current(CurrentKind::Branch(br)) => {
@@ -536,17 +712,17 @@ fn sim_unknown_info(
     let mut units = String::default();
     let mut residual_units = String::default();
     if let Some(discipline) = discipline {
-        // Discipline index
-        let ndx = nda_table.discipline_name_map.get(&discipline.name(db)).unwrap().into_raw();
+        let discipline_name = discipline.name(db);
+        // the hidden nature d.potential / d.flow of a discipline slot
+        let hidden_nature =
+            |slot| nda_table.hidden_nature_by_name(&discipline_name, slot).unwrap_or(u32::MAX);
 
         // Unknown
         let nature = if is_flow {
-            unknown_nature.ref_type = NATREF_DISCIPLINE_FLOW;
-            unknown_nature.index = ndx;
+            unknown_nature = hidden_nature(DisciplineSlot::Flow);
             discipline.flow(db)
         } else {
-            unknown_nature.ref_type = NATREF_DISCIPLINE_POTENTIAL;
-            unknown_nature.index = ndx;
+            unknown_nature = hidden_nature(DisciplineSlot::Potential);
             discipline.potential(db)
         };
         if let Some(nature) = nature {
@@ -555,13 +731,11 @@ fn sim_unknown_info(
         // Residual
         let nature = match residual_nature_kind {
             ResidualNatureKind::Flow => {
-                residual_nature.ref_type = NATREF_DISCIPLINE_FLOW;
-                residual_nature.index = ndx;
+                residual_nature = hidden_nature(DisciplineSlot::Flow);
                 discipline.flow(db)
             }
             ResidualNatureKind::Potential => {
-                residual_nature.ref_type = NATREF_DISCIPLINE_POTENTIAL;
-                residual_nature.index = ndx;
+                residual_nature = hidden_nature(DisciplineSlot::Potential);
                 discipline.potential(db)
             }
             _ => None,

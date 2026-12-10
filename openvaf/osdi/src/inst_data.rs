@@ -3,7 +3,9 @@ use core::ptr::NonNull;
 use std::hash::BuildHasherDefault;
 
 use hir::{CompilationDB, ParamSysFun, Parameter, Variable};
-use hir_lower::{HirInterner, LimitState, ParamKind, PlaceKind};
+use hir_lower::{
+    CallBackKind, HiddenStateKey, HirInterner, LimitState, ParamKind, PlaceKind, TransitionSlot,
+};
 use indexmap::IndexMap;
 use llvm_sys::core::{
     LLVMBuildFAdd,
@@ -19,7 +21,7 @@ use llvm_sys::core::{
 };
 use llvm_sys::target::{LLVMOffsetOfElement, LLVMTargetDataRef};
 use llvm_sys::LLVMIntPredicate;
-use mir::{strip_optbarrier, Const, Function, Param, ValueDef, F_ZERO};
+use mir::{strip_optbarrier, Const, Function, InstructionData, Param, ValueDef, F_ZERO};
 use mir_llvm::{CodegenCx, MemLoc, UNNAMED};
 use rustc_hash::FxHasher;
 use sim_back::dae::{self, MatrixEntryId, SimUnknown};
@@ -27,7 +29,7 @@ use sim_back::init::CacheSlot;
 use stdx::packed_option::PackedOption;
 use stdx::{impl_debug_display, impl_idx_from};
 use typed_index_collections::TiVec;
-use typed_indexmap::TiMap;
+use typed_indexmap::{TiMap, TiSet};
 
 use crate::compilation_unit::{OsdiCompilationUnit, OsdiModule};
 use crate::{bitfield, lltype, Offset};
@@ -99,6 +101,13 @@ impl EvalOutput {
 pub struct EvalOutputSlot(u32);
 impl_idx_from!(EvalOutputSlot(u32));
 impl_debug_display! {match EvalOutputSlot{EvalOutputSlot(id) => "out{id}";}}
+
+/// Slot in the constants section (after eval outputs) of the instance data.
+/// Holds a unique constant Jacobian entry value, stored by setup_instance.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Hash)]
+pub struct ConstSlot(u32);
+impl_idx_from!(ConstSlot(u32));
+impl_debug_display! {match ConstSlot{ConstSlot(id) => "const{id}";}}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Residual {
@@ -216,13 +225,60 @@ pub struct OsdiInstanceData<'ll> {
     pub params: IndexMap<OsdiInstanceParam, &'ll llvm_sys::LLVMType, BuildHasherDefault<FxHasher>>,
     pub eval_outputs: TiMap<EvalOutputSlot, mir::Value, &'ll llvm_sys::LLVMType>,
     pub cache_slots: TiVec<CacheSlot, &'ll llvm_sys::LLVMType>,
+    /// Unique constant Jacobian entry values (as f64 bits), each stored once
+    /// in the constants section after the eval outputs.
+    pub consts: TiSet<ConstSlot, u64>,
 
     pub residual: TiVec<SimUnknown, Residual>,
     pub noise: Vec<NoiseSource>,
     pub opvars: IndexMap<Variable, EvalOutput, BuildHasherDefault<FxHasher>>,
     pub jacobian: TiVec<MatrixEntryId, MatrixEntry>,
     pub bound_step: Option<EvalOutputSlot>,
+    /// One eval-output slot per absdelay slot, storing the current `td` value.
+    pub delay_times: Vec<EvalOutputSlot>,
+    /// One eval-output slot per absdelay slot with `has_maxdelay`, storing the
+    /// current raw (unclamped) `tdmax` value. `None` for slots without a maxdelay.
+    pub delay_maxes: Vec<Option<EvalOutputSlot>>,
+    /// Hidden state with its llvm types. Each hidden state has two slots after
+    /// the constants section: all accepted slots followed by all pending slots.
+    /// Eval reads the accepted slot and writes the pending slot.
+    pub hidden_state:
+        IndexMap<HiddenStateKey, &'ll llvm_sys::LLVMType, BuildHasherDefault<FxHasher>>,
+    /// Number of `transition()` call sites. Each has the slots
+    /// [`TRANSITION_SLOTS`] after the hidden state slots.
+    pub num_transitions: u32,
+    /// An integer slot after the transition slots holding the smallest nonnegative
+    /// `$discontinuity` degree of the last eval (-1 if none)
+    pub discontinuity: bool,
 }
+
+/// The discontinuity slot is needed if, after optimization, eval still calls
+/// `$discontinuity` with an argument that is not a negative constant
+fn has_discontinuity_slot(module: &OsdiModule<'_>) -> bool {
+    let func = module.eval;
+    func.layout.blocks().any(|bb| {
+        func.layout.block_insts(bb).any(|inst| {
+            let InstructionData::Call { func_ref, .. } = func.dfg.insts[inst] else {
+                return false;
+            };
+            if !matches!(module.intern.callbacks[func_ref], CallBackKind::Discontinuity { .. }) {
+                return false;
+            }
+            let degree = func.dfg.instr_args(inst)[0];
+            !matches!(func.dfg.value_def(degree), ValueDef::Const(Const::Int(i)) if i < 0)
+        })
+    })
+}
+
+/// Instance data slots of a `transition()` call site, the output is written by
+/// the simulator
+pub const TRANSITION_SLOTS: [Option<TransitionSlot>; 5] = [
+    Some(TransitionSlot::Begin),
+    Some(TransitionSlot::Rise),
+    Some(TransitionSlot::Fall),
+    Some(TransitionSlot::TimeTol),
+    None,
+];
 
 impl<'ll> OsdiInstanceData<'ll> {
     pub fn new(db: &CompilationDB, module: &OsdiModule<'_>, cx: &CodegenCx<'_, 'll>) -> Self {
@@ -263,12 +319,20 @@ impl<'ll> OsdiInstanceData<'ll> {
             .map(|residual| Residual::new(residual, &mut eval_outputs, ty_f64, module.eval))
             .collect();
         let mut num_react = 0;
-        let jacobian = module
+        let jacobian: TiVec<MatrixEntryId, MatrixEntry> = module
             .dae_system
             .jacobian
             .iter()
             .map(|entry| MatrixEntry::new(entry, module, &mut eval_outputs, ty_f64, &mut num_react))
             .collect();
+        let mut consts = TiSet::default();
+        for entry in jacobian.iter() {
+            for output in [entry.resist, entry.react].into_iter().flatten() {
+                if let EvalOutput::Const(Const::Float(val), _) = output {
+                    consts.ensure(val.bits());
+                }
+            }
+        }
         let noise = module
             .dae_system
             .noise_sources
@@ -282,6 +346,25 @@ impl<'ll> OsdiInstanceData<'ll> {
             Some(slot)
         });
 
+        let delay_times: Vec<EvalOutputSlot> = (0..module.intern.absdelay_equations.len() as u32)
+            .filter_map(|i| {
+                let val = module.intern.outputs.get(&PlaceKind::AbsDelayTime(i))?;
+                let mut val = val.expand()?;
+                val = strip_optbarrier(module.eval, val);
+                Some(eval_outputs.insert_full(val, ty_f64).0)
+            })
+            .collect();
+
+        let delay_maxes: Vec<Option<EvalOutputSlot>> = (0..module.intern.absdelay_equations.len()
+            as u32)
+            .map(|i| -> Option<EvalOutputSlot> {
+                let val = module.intern.outputs.get(&PlaceKind::AbsDelayMax(i))?;
+                let mut val = val.expand()?;
+                val = strip_optbarrier(module.eval, val);
+                Some(eval_outputs.insert_full(val, ty_f64).0)
+            })
+            .collect();
+
         let param_given = bitfield::arr_ty(params.len() as u32, cx);
         let jacobian_ptr = cx.ty_array(cx.ty_ptr(), module.dae_system.jacobian.len() as u32);
         let jacobian_ptr_react = cx.ty_array(cx.ty_ptr(), num_react);
@@ -292,6 +375,13 @@ impl<'ll> OsdiInstanceData<'ll> {
 
         let cache_slots: TiVec<_, _> =
             module.init.cache_slots.raw.values().map(|ty| lltype(ty, cx)).collect();
+
+        let mut hidden_state = IndexMap::with_hasher(BuildHasherDefault::<FxHasher>::default());
+        hidden_state.extend(module.hidden_state.iter().map(|&key| (key, lltype(&key.ty(db), cx))));
+        let num_transitions =
+            hidden_state.keys().filter(|key| matches!(key, HiddenStateKey::Transition(_))).count()
+                as u32;
+        let discontinuity = has_discontinuity_slot(module);
 
         let state_idx = cx.ty_array(cx.ty_int(), module.intern.lim_state.len() as u32);
         let static_fields: [_; NUM_CONST_FIELDS as usize] = [
@@ -310,6 +400,11 @@ impl<'ll> OsdiInstanceData<'ll> {
             .chain(params.values().copied())
             .chain(cache_slots.iter().copied())
             .chain(eval_outputs.raw.values().copied())
+            .chain(consts.iter().map(|_| ty_f64))
+            .chain(hidden_state.values().copied())
+            .chain(hidden_state.values().copied())
+            .chain((0..num_transitions as usize * TRANSITION_SLOTS.len()).map(|_| ty_f64))
+            .chain(discontinuity.then_some(ty_u32))
             .collect();
 
         let name = &module.sym;
@@ -327,11 +422,17 @@ impl<'ll> OsdiInstanceData<'ll> {
             params,
             eval_outputs,
             cache_slots,
+            consts,
             residual,
             noise,
             opvars,
             jacobian,
             bound_step,
+            delay_times,
+            delay_maxes,
+            hidden_state,
+            num_transitions,
+            discontinuity,
         }
     }
 
@@ -348,6 +449,48 @@ impl<'ll> OsdiInstanceData<'ll> {
     pub fn bound_step_elem(&self) -> Option<u32> {
         let elem = self.eval_output_slot_elem(self.bound_step?);
         Some(elem)
+    }
+
+    pub unsafe fn store_delay_times(
+        &self,
+        ptr: &'ll llvm_sys::LLVMValue,
+        builder: &mir_llvm::Builder<'_, '_, 'll>,
+    ) {
+        for &slot in &self.delay_times {
+            self.store_eval_output_slot(slot, ptr, builder);
+        }
+    }
+
+    pub fn delay_time_offset(&self, i: usize, target_data: &LLVMTargetDataRef) -> Option<u32> {
+        let slot = *self.delay_times.get(i)?;
+        let elem = self.eval_output_slot_elem(slot);
+        let off =
+            unsafe { LLVMOffsetOfElement(*target_data, NonNull::from(self.ty).as_ptr(), elem) }
+                as u32;
+        Some(off)
+    }
+
+    pub unsafe fn store_delay_maxes(
+        &self,
+        ptr: &'ll llvm_sys::LLVMValue,
+        builder: &mir_llvm::Builder<'_, '_, 'll>,
+    ) {
+        for &slot in self.delay_maxes.iter().flatten() {
+            self.store_eval_output_slot(slot, ptr, builder);
+        }
+    }
+
+    pub fn delay_max_offset(&self, i: usize, target_data: &LLVMTargetDataRef) -> Option<u32> {
+        let slot = self.delay_maxes.get(i).copied().flatten()?;
+        let elem = self.eval_output_slot_elem(slot);
+        let off =
+            unsafe { LLVMOffsetOfElement(*target_data, NonNull::from(self.ty).as_ptr(), elem) }
+                as u32;
+        Some(off)
+    }
+
+    pub fn param_elem(&self, param: OsdiInstanceParam) -> Option<u32> {
+        Some(NUM_CONST_FIELDS + self.params.get_index_of(&param)? as u32)
     }
 
     pub unsafe fn param_ptr(
@@ -519,7 +662,7 @@ impl<'ll> OsdiInstanceData<'ll> {
         (ptr, ty)
     }
 
-    fn eval_output_slot_elem(&self, slot: EvalOutputSlot) -> u32 {
+    pub fn eval_output_slot_elem(&self, slot: EvalOutputSlot) -> u32 {
         NUM_CONST_FIELDS
             + self.params.len() as u32
             + self.cache_slots.len() as u32
@@ -995,6 +1138,221 @@ impl<'ll> OsdiInstanceData<'ll> {
         LLVMBuildStore(NonNull::from(llbuilder).as_ptr(), NonNull::from(val).as_ptr(), ptr);
     }
 
+    pub fn const_slot_elem(&self, slot: ConstSlot) -> u32 {
+        NUM_CONST_FIELDS
+            + self.params.len() as u32
+            + self.cache_slots.len() as u32
+            + self.eval_outputs.len() as u32
+            + u32::from(slot)
+    }
+
+    /// Constants section slot holding the given constant value
+    pub fn const_slot(&self, val: Const) -> Option<ConstSlot> {
+        match val {
+            Const::Float(val) => self.consts.index(&val.bits()),
+            _ => None,
+        }
+    }
+
+    // Stores all constants in the constants section of the instance data
+    pub unsafe fn store_consts(
+        &self,
+        cx: &CodegenCx<'_, 'll>,
+        ptr: &'ll llvm_sys::LLVMValue,
+        llbuilder: &llvm_sys::LLVMBuilder,
+    ) {
+        for (slot, &bits) in self.consts.iter_enumerated() {
+            let dst = LLVMBuildStructGEP2(
+                NonNull::from(llbuilder).as_ptr(),
+                NonNull::from(self.ty).as_ptr(),
+                NonNull::from(ptr).as_ptr(),
+                self.const_slot_elem(slot),
+                UNNAMED,
+            );
+            let val = cx.const_real(f64::from_bits(bits));
+            LLVMBuildStore(NonNull::from(llbuilder).as_ptr(), NonNull::from(val).as_ptr(), dst);
+        }
+    }
+
+    /// Struct element of the accepted (`pending == false`) or the pending
+    /// (`pending == true`) slot of the `pos`-th hidden state
+    pub fn hidden_state_elem(&self, pos: u32, pending: bool) -> u32 {
+        let num = self.hidden_state.len() as u32;
+        NUM_CONST_FIELDS
+            + self.params.len() as u32
+            + self.cache_slots.len() as u32
+            + self.eval_outputs.len() as u32
+            + self.consts.len() as u32
+            + if pending { num } else { 0 }
+            + pos
+    }
+
+    pub fn hidden_state_loc(
+        &self,
+        cx: &CodegenCx<'_, 'll>,
+        key: HiddenStateKey,
+        pending: bool,
+        ptr: &'ll llvm_sys::LLVMValue,
+    ) -> MemLoc<'ll> {
+        let (pos, _, &ty) = self.hidden_state.get_full(&key).unwrap();
+        MemLoc::struct_gep(ptr, self.ty, ty, self.hidden_state_elem(pos as u32, pending), cx)
+    }
+
+    pub fn hidden_state_ptr(
+        &self,
+        llbuilder: &llvm_sys::LLVMBuilder,
+        key: HiddenStateKey,
+        pending: bool,
+        ptr: &'ll llvm_sys::LLVMValue,
+    ) -> (&'ll llvm_sys::LLVMValue, &'ll llvm_sys::LLVMType) {
+        let (pos, _, &ty) = self.hidden_state.get_full(&key).unwrap();
+        let ptr = unsafe {
+            &*LLVMBuildStructGEP2(
+                NonNull::from(llbuilder).as_ptr(),
+                NonNull::from(self.ty).as_ptr(),
+                NonNull::from(ptr).as_ptr(),
+                self.hidden_state_elem(pos as u32, pending),
+                UNNAMED,
+            )
+        };
+        (ptr, ty)
+    }
+
+    /// Stores the final value of every hidden state in its pending slot
+    pub unsafe fn store_hidden_state(
+        &self,
+        module: &OsdiModule,
+        ptr: &'ll llvm_sys::LLVMValue,
+        builder: &mir_llvm::Builder<'_, '_, 'll>,
+    ) {
+        for &key in self.hidden_state.keys() {
+            let val = module.intern.outputs[&key.output()].unwrap_unchecked();
+            let val = builder.values[val].get(builder);
+            let (ptr, _) = self.hidden_state_ptr(builder.llbuilder, key, true, ptr);
+            builder.store(ptr, val)
+        }
+    }
+
+    /// Struct element of the `slot`-th entry of [`TRANSITION_SLOTS`] of the `i`-th
+    /// `transition()` call site
+    pub fn transition_elem(&self, i: u32, slot: usize) -> u32 {
+        self.hidden_state_elem(0, false)
+            + 2 * self.hidden_state.len() as u32
+            + i * TRANSITION_SLOTS.len() as u32
+            + slot as u32
+    }
+
+    pub fn transition_ptr(
+        &self,
+        llbuilder: &llvm_sys::LLVMBuilder,
+        i: u32,
+        slot: usize,
+        ptr: &'ll llvm_sys::LLVMValue,
+    ) -> &'ll llvm_sys::LLVMValue {
+        unsafe {
+            &*LLVMBuildStructGEP2(
+                NonNull::from(llbuilder).as_ptr(),
+                NonNull::from(self.ty).as_ptr(),
+                NonNull::from(ptr).as_ptr(),
+                self.transition_elem(i, slot),
+                UNNAMED,
+            )
+        }
+    }
+
+    /// Location of the output slot (written by the simulator) of the `i`-th
+    /// `transition()` call site
+    pub fn transition_output_loc(
+        &self,
+        cx: &CodegenCx<'_, 'll>,
+        i: u32,
+        ptr: &'ll llvm_sys::LLVMValue,
+    ) -> MemLoc<'ll> {
+        let elem = self.transition_elem(i, TRANSITION_SLOTS.len() - 1);
+        MemLoc::struct_gep(ptr, self.ty, cx.ty_double(), elem, cx)
+    }
+
+    /// Stores the slots of every `transition()` call site written by eval
+    pub unsafe fn store_transitions(
+        &self,
+        module: &OsdiModule,
+        ptr: &'ll llvm_sys::LLVMValue,
+        builder: &mir_llvm::Builder<'_, '_, 'll>,
+    ) {
+        for i in 0..self.num_transitions {
+            for (pos, slot) in TRANSITION_SLOTS.iter().enumerate() {
+                let Some(slot) = *slot else { continue };
+                let val = module.intern.outputs[&PlaceKind::Transition(i, slot)].unwrap_unchecked();
+                let val = builder.values[val].get(builder);
+                builder.store(self.transition_ptr(builder.llbuilder, i, pos, ptr), val)
+            }
+        }
+    }
+
+    /// Byte offsets of the [`TRANSITION_SLOTS`] of the `i`-th `transition()` call site
+    pub fn transition_offsets(
+        &self,
+        i: u32,
+        target_data: &LLVMTargetDataRef,
+    ) -> [u32; TRANSITION_SLOTS.len()] {
+        std::array::from_fn(|slot| unsafe {
+            LLVMOffsetOfElement(
+                *target_data,
+                NonNull::from(self.ty).as_ptr(),
+                self.transition_elem(i, slot),
+            ) as u32
+        })
+    }
+
+    /// Pointer to the discontinuity slot, `None` if the module has none
+    pub fn discontinuity_ptr(
+        &self,
+        llbuilder: &llvm_sys::LLVMBuilder,
+        ptr: &'ll llvm_sys::LLVMValue,
+    ) -> Option<&'ll llvm_sys::LLVMValue> {
+        self.discontinuity.then(|| unsafe {
+            &*LLVMBuildStructGEP2(
+                NonNull::from(llbuilder).as_ptr(),
+                NonNull::from(self.ty).as_ptr(),
+                NonNull::from(ptr).as_ptr(),
+                self.transition_elem(self.num_transitions, 0),
+                UNNAMED,
+            )
+        })
+    }
+
+    /// Byte offset of the discontinuity slot, `u32::MAX` if the module has none
+    pub fn discontinuity_offset(&self, target_data: &LLVMTargetDataRef) -> u32 {
+        if !self.discontinuity {
+            return u32::MAX;
+        }
+        unsafe {
+            LLVMOffsetOfElement(
+                *target_data,
+                NonNull::from(self.ty).as_ptr(),
+                self.transition_elem(self.num_transitions, 0),
+            ) as u32
+        }
+    }
+
+    /// Byte offset of the accepted (`pending == false`) or the pending
+    /// (`pending == true`) slot of the hidden state `key`
+    pub fn hidden_state_offset(
+        &self,
+        key: HiddenStateKey,
+        pending: bool,
+        target_data: &LLVMTargetDataRef,
+    ) -> u32 {
+        let pos = self.hidden_state.get_index_of(&key).unwrap() as u32;
+        unsafe {
+            LLVMOffsetOfElement(
+                *target_data,
+                NonNull::from(self.ty).as_ptr(),
+                self.hidden_state_elem(pos, pending),
+            ) as u32
+        }
+    }
+
     pub fn cache_slot_elem(&self, slot: CacheSlot) -> u32 {
         NUM_CONST_FIELDS + self.params.len() as u32 + u32::from(slot)
     }
@@ -1182,7 +1540,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     ParamKind::Temperature => (
                         &*LLVMBuildStructGEP2(
                             NonNull::from(llbuilder).as_ptr(),
-                            NonNull::from(cx.ty_double()).as_ptr(),
+                            NonNull::from(inst_data.ty).as_ptr(),
                             NonNull::from(inst_ptr).as_ptr(),
                             TEMPERATURE,
                             UNNAMED,
@@ -1193,17 +1551,23 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                         .param_ptr(OsdiInstanceParam::Builtin(func), inst_ptr, llbuilder)
                         .unwrap(),
 
-                    ParamKind::HiddenState(_) => todo!("hidden state"),
+                    ParamKind::HiddenState(var) => {
+                        inst_data.hidden_state_ptr(llbuilder, var, false, inst_ptr)
+                    }
 
                     ParamKind::Voltage { .. }
                     | ParamKind::Current(_)
                     | ParamKind::PortConnected { .. }
                     | ParamKind::ParamGiven { .. }
                     | ParamKind::Abstime
+                    | ParamKind::TimeStep
                     | ParamKind::EnableIntegration
                     | ParamKind::EnableLim
+                    | ParamKind::InitialStep
+                    | ParamKind::FinalStep
                     | ParamKind::PrevState(_)
                     | ParamKind::NewState(_)
+                    | ParamKind::TransitionOutput(_)
                     | ParamKind::ImplicitUnknown(_) => unreachable!(),
                 }
             }
@@ -1265,7 +1629,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     ParamKind::Temperature => (
                         &*LLVMBuildStructGEP2(
                             NonNull::from(llbuilder).as_ptr(),
-                            NonNull::from(cx.ty_double()).as_ptr(),
+                            NonNull::from(inst_data.ty).as_ptr(),
                             NonNull::from(inst_ptr).as_ptr(),
                             TEMPERATURE,
                             UNNAMED,
@@ -1276,7 +1640,9 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                         .param_ptr(OsdiInstanceParam::Builtin(func), inst_ptr, llbuilder)
                         .unwrap(),
 
-                    ParamKind::HiddenState(_) => todo!("hidden state"),
+                    ParamKind::HiddenState(var) => {
+                        inst_data.hidden_state_ptr(llbuilder, var, false, inst_ptr)
+                    }
 
                     ParamKind::Voltage { .. }
                     | ParamKind::Current(_)
@@ -1284,9 +1650,13 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     | ParamKind::ParamGiven { .. }
                     | ParamKind::EnableIntegration { .. }
                     | ParamKind::Abstime
+                    | ParamKind::TimeStep
                     | ParamKind::EnableLim
+                    | ParamKind::InitialStep
+                    | ParamKind::FinalStep
                     | ParamKind::PrevState(_)
                     | ParamKind::NewState(_)
+                    | ParamKind::TransitionOutput(_)
                     | ParamKind::ImplicitUnknown(_) => unreachable!(),
                 }
             }

@@ -15,7 +15,7 @@ fn run_test(src: &str) {
     let db = CompilationDB::new_virtual(src).unwrap();
     let module = crate::collect_modules(&db, false, &mut ConsoleSink::new(&db)).unwrap().remove(0);
     let mut literals = Rodeo::new();
-    let mut context = Context::new(&db, &mut literals, &module);
+    let mut context = Context::new(&db, &mut literals, &module, &[], true);
     context.compute_outputs(true);
     context.compute_cfg();
     context.optimize(OptimiziationStage::Initial);
@@ -142,6 +142,38 @@ fn dyn_switch_branch() {
                 else
                     I(a, c) <+ foo * V(a, c);
             end
+        endmodule
+    "#};
+    run_test(src);
+}
+
+// Enhancement-2: indirect branch assignment `V(out) : V(pin,nin) == 0`. `out` is driven
+// by an implicit flow unknown whose equation is the residual `V(pin,nin) - 0`.
+#[test]
+fn indirect_opamp() {
+    let src = indoc! {r#"
+        `include "disciplines.vams"
+        module indirect_opamp(out, pin, nin);
+            inout out, pin, nin;
+            electrical out, pin, nin;
+            analog
+                V(out) : V(pin,nin) == 0;
+        endmodule
+    "#};
+    run_test(src);
+}
+
+// Enhancement-2: generalized left-hand side of the equality, the residual is
+// `2*V(pin,nin) + 1 - 1`.
+#[test]
+fn indirect_lhs() {
+    let src = indoc! {r#"
+        `include "disciplines.vams"
+        module indirect_lhs(out, pin, nin);
+            inout out, pin, nin;
+            electrical out, pin, nin;
+            analog
+                V(out) : 2*V(pin,nin) + 1 == 1;
         endmodule
     "#};
     run_test(src);

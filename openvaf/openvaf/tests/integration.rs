@@ -931,6 +931,62 @@ endmodule
     Ok(())
 }
 
+// A string variable without an initial value starts as the empty string
+// (Verilog-AMS 2023, 3.3: "If an initial value is not specified in the
+// declaration, the variable is initialized to "", the empty string").
+fn string_variable_default_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module strvar_unset(a, b);
+    inout a, b;
+    electrical a, b;
+    string s;
+    real g;
+    analog begin
+        g = (s == "") ? 1.0 : 2.0;
+        I(a, b) <+ g * V(a, b);
+    end
+endmodule
+
+module strvar_later(a, b);
+    inout a, b;
+    electrical a, b;
+    string s;
+    real g;
+    analog begin
+        g = (s == "") ? 1.0 : 2.0;
+        s = "abc";
+        g = g + ((s == "abc") ? 10.0 : 20.0);
+        I(a, b) <+ g * V(a, b);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf = Utf8PathBuf::try_from(std::env::temp_dir())?
+        .join("openvaf_string_variable_default_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 2);
+        for (desc, g) in libs.iter().zip([1.0, 11.0]) {
+            let model = desc.new_model();
+            model.process_params()?;
+            let mut instance = model.new_instance();
+            let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+            sim.set_voltage("a", 0.5);
+            sim.set_voltage("b", 0.0);
+            instance.eval(&model, &mut sim, EvalFlags::empty());
+            instance.load_dae(&model, &mut sim);
+            assert_approx_eq!(sim.read_residual("a").0, 0.5 * g);
+            assert_eq!(sim.read_jacobian("a", "a"), (g, 0.0), "compact = {compact}");
+        }
+    }
+    Ok(())
+}
+
 // Hierarchical slices must preserve individual bit identities all the way
 // through OSDI code generation, not merely produce syntactically valid text.
 fn hierarchy_bus_slices_test() -> Result<()> {
@@ -1077,6 +1133,7 @@ harness! {
         Test::new("random_rdist_normal", &random::rdist_normal),
         Test::new("random_rdist_other", &random::rdist_other),
         Test::new("bus_port_dac", &bus_port_dac_test),
+        Test::new("string_variable_default", &string_variable_default_test),
         Test::new("hierarchy_bus_slices", &hierarchy_bus_slices_test),
         Test::new("hierarchy_variable_width_slices", &hierarchy_variable_width_slices_test),
         Test::new("jacobian_const", &jacobian_const::flags_test),

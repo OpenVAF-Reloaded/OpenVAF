@@ -592,6 +592,64 @@ endmodule
     Ok(())
 }
 
+// A variable that is read only by an argument of transition() is hidden state (`-s`): the
+// simulator reads the arguments that eval stores, so the value of the evaluation before is
+// observable through them. Here the delay, the rise time and the fall time are set once in
+// @(initial_step).
+fn transition_args_state_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module transition_args_state(a);
+    inout a;
+    electrical a;
+    real td, tr, tf;
+    analog begin
+        @(initial_step) begin
+            td = 1e-6;
+            tr = 2e-6;
+            tf = 3e-6;
+        end
+        I(a) <+ transition(V(a), td, tr, tf, 1e-9);
+    end
+endmodule
+"#;
+    let tmp_dir = Utf8PathBuf::try_from(std::env::temp_dir())?;
+    let root_file = tmp_dir.join("openvaf_transition_args_state_test.va");
+    std::fs::write(&root_file, SRC)?;
+    let libs = compile_and_load_modules(&root_file, false);
+    assert_eq!(libs.len(), 1);
+    let desc = &libs[0];
+    assert_eq!(desc.transitions().len(), 1);
+    let site = &desc.transitions()[0];
+    let model = desc.new_model();
+    model.process_params()?;
+    let mut instance = model.new_instance();
+    let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+
+    // the operating point runs @(initial_step), the two points behind it do not: the
+    // arguments stay what it made them
+    let steps = [
+        (0.0, 0.0, EvalFlags::INITIAL_STEP),
+        (1e-6, 1e-6, EvalFlags::empty()),
+        (2e-6, 1e-6, EvalFlags::empty()),
+    ];
+    for (abstime, dt, flags) in steps {
+        sim.abstime = abstime;
+        sim.dt = dt;
+        sim.set_voltage("a", 1.0);
+        sim.clear();
+        instance.eval(&model, &mut sim, flags | EvalFlags::ANALYSIS_TRAN);
+        let slots = [site.tbegin_offset, site.tr_offset, site.tf_offset, site.time_tol_offset]
+            .map(|off| instance.read_f64(off));
+        assert_eq!(slots, [abstime + 1e-6, 2e-6, 3e-6, 1e-9], "t={abstime}");
+        instance.accept(&model, abstime, dt);
+    }
+    Ok(())
+}
+
 // With full Verilog-A (`-s`) the input of each transition() call site is hidden state. Eval
 // stores $abstime + td, tr, tf, and time_tol for the simulator. If dt > 0 the output is read
 // from the slot written by the simulator (derivative zero), otherwise it is the input. Accept
@@ -1064,6 +1122,7 @@ harness! {
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),
+        Test::new("transition_args_state", &transition_args_state_test),
         Test::new("discontinuity", &discontinuity_test),
         Test::new("natures", &natures::tables_test),
         Test::new("random", &random::generators),

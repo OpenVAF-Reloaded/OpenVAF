@@ -1046,6 +1046,48 @@ endmodule
     Ok(())
 }
 
+// >> shifts zeroes in from the left (Verilog-AMS 2023, 4.2.11), also where the compiler
+// works the value out itself: -8 >> 1 is 2147483644 with constants as with parameters.
+fn shift_right_constant_test() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module shr_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter integer m = -8;
+    integer c, r;
+    analog begin
+        c = (-8) >> 1;
+        r = m >> 1;
+        I(a, b) <+ ((c == 2147483644 ? 1.0 : 0.0) + (r == 2147483644 ? 10.0 : 0.0)
+            + (c == r ? 100.0 : 0.0)) * V(a, b);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_shift_right_constant_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        sim.set_voltage("a", 1.0);
+        sim.set_voltage("b", 0.0);
+        instance.eval(&model, &mut sim, EvalFlags::empty());
+        instance.load_dae(&model, &mut sim);
+        assert_eq!(sim.read_residual("a").0, 111.0, "compact = {compact}");
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1061,6 +1103,7 @@ harness! {
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
+        Test::new("shift_right_constant", &shift_right_constant_test),
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),

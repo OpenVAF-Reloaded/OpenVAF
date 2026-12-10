@@ -8,7 +8,7 @@
 //!   system parameters (`$mfactor`, ...), temperature, port connection flags,
 //!   and MIR constants. Values cached by the instance setup are eval parameters
 //!   that are not in the interner, so they are never seeds.
-//! - OPTIME: additionally allows the results of `analysis()` and `$simparam`.
+//! - WEAK: additionally allows the results of `analysis()` and `$simparam`.
 
 use ahash::AHashSet;
 use bitset::BitSet;
@@ -27,8 +27,8 @@ pub struct JacobianConstness {
     pub resist_const: bool,
     pub react_const: bool,
     /// Additionally may depend on the analysis and on simulator parameters
-    pub resist_optime_const: bool,
-    pub react_optime_const: bool,
+    pub resist_weak_const: bool,
+    pub react_weak_const: bool,
 }
 
 /// Parameters that do not taint
@@ -43,8 +43,8 @@ fn is_allowed_param(kind: &ParamKind) -> bool {
     )
 }
 
-/// Callbacks whose results do not taint OPTIME constness
-fn is_optime_allowed_callback(cb: &CallBackKind) -> bool {
+/// Callbacks whose results do not taint WEAK constness
+fn is_weak_allowed_callback(cb: &CallBackKind) -> bool {
     matches!(
         cb,
         CallBackKind::Analysis
@@ -112,7 +112,7 @@ pub(crate) fn jacobian_constness(
     cx.compute_domtree(true, true, false);
 
     let strict = Taint::new(cx, |_| false);
-    let optime = Taint::new(cx, is_optime_allowed_callback);
+    let weak = Taint::new(cx, is_weak_allowed_callback);
 
     let func = &cx.func;
     dae_system
@@ -122,11 +122,11 @@ pub(crate) fn jacobian_constness(
             let res = JacobianConstness {
                 resist_const: !strict.tainted(func, entry.resist),
                 react_const: !strict.tainted(func, entry.react),
-                resist_optime_const: !optime.tainted(func, entry.resist),
-                react_optime_const: !optime.tainted(func, entry.react),
+                resist_weak_const: !weak.tainted(func, entry.resist),
+                react_weak_const: !weak.tainted(func, entry.react),
             };
-            debug_assert!(!res.resist_const || res.resist_optime_const);
-            debug_assert!(!res.react_const || res.react_optime_const);
+            debug_assert!(!res.resist_const || res.resist_weak_const);
+            debug_assert!(!res.react_const || res.react_weak_const);
             res
         })
         .collect()

@@ -174,7 +174,9 @@ fn check_stmt(name: &str, decls: &str, stmt: &str, expected: impl Fn(C64) -> C64
     let h = simulate(name, decls, stmt)?;
     for (w, h) in OMEGAS.into_iter().zip(h) {
         let want = expected(c(0.0, w));
-        let err = (h - want).abs() / want.abs();
+        // relative to the expected value, absolute where that is zero
+        let scale = if want.abs() == 0.0 { 1.0 } else { want.abs() };
+        let err = (h - want).abs() / scale;
         assert!(
             err < 1e-9,
             "{name}: H(j{w:e}) = {h:?}, expected {want:?} (relative error {err:e})"
@@ -205,7 +207,6 @@ pub fn nd_array_vars() -> Result<()> {
 }
 
 // integer coefficients are converted to real (LRM 9.19)
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn nd_int_coeffs() -> Result<()> {
     check("lap_nd_int", "laplace_nd(V(in), '{1}, '{1, 1e-3})", |s| {
         c(1.0, 0.0) / poly(&[1.0, 1e-3], s)
@@ -213,7 +214,6 @@ pub fn nd_int_coeffs() -> Result<()> {
 }
 
 // laplace_zp: zeros and poles as (re, im) pairs, normalized to DC gain 1
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_real() -> Result<()> {
     check("lap_zp", "laplace_zp(V(in), '{-1e4, 0.0}, '{-1e3, 0.0, -1e5, 0.0})", |s| {
         root_poly(&[-1e4, 0.0], s) / root_poly(&[-1e3, 0.0, -1e5, 0.0], s)
@@ -221,7 +221,6 @@ pub fn zp_real() -> Result<()> {
 }
 
 // a complex-conjugate pole pair: (re, im) = (-1e3, +-2e3)
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_complex() -> Result<()> {
     check("lap_zp_cplx", "laplace_zp(V(in), '{-1e5, 0.0}, '{-1e3, 2e3, -1e3, -2e3})", |s| {
         root_poly(&[-1e5, 0.0], s) / root_poly(&[-1e3, 2e3, -1e3, -2e3], s)
@@ -229,7 +228,6 @@ pub fn zp_complex() -> Result<()> {
 }
 
 // a zero at the origin contributes the factor s
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_origin_zero() -> Result<()> {
     check("lap_zp_origin", "laplace_zp(V(in), '{0.0, 0.0}, '{-1e3, 0.0})", |s| {
         root_poly(&[0.0, 0.0], s) / root_poly(&[-1e3, 0.0], s)
@@ -237,7 +235,6 @@ pub fn zp_origin_zero() -> Result<()> {
 }
 
 // laplace_np: numerator coefficients, denominator roots
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn np() -> Result<()> {
     check("lap_np", "laplace_np(V(in), '{1.0, 1e-4}, '{-1e3, 0.0})", |s| {
         poly(&[1.0, 1e-4], s) / root_poly(&[-1e3, 0.0], s)
@@ -245,7 +242,6 @@ pub fn np() -> Result<()> {
 }
 
 // laplace_zd: numerator roots, denominator coefficients
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zd() -> Result<()> {
     check("lap_zd", "laplace_zd(V(in), '{-1e4, 0.0}, '{1.0, 1e-3})", |s| {
         root_poly(&[-1e4, 0.0], s) / poly(&[1.0, 1e-3], s)
@@ -253,10 +249,48 @@ pub fn zd() -> Result<()> {
 }
 
 // integer literals in a root vector (the LRM's own examples are written like this)
-#[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_int_roots() -> Result<()> {
     check("lap_zp_int", "laplace_zp(V(in), '{-10000, 0}, '{-1000, 0})", |s| {
         root_poly(&[-1e4, 0.0], s) / root_poly(&[-1e3, 0.0], s)
+    })
+}
+
+// the roots may be parameters: whether one is at the origin is known at run time only
+pub fn zp_param_roots() -> Result<()> {
+    check_stmt(
+        "lap_zp_par",
+        "parameter real z = -1e4; parameter real p = -1e3;",
+        "V(out) <+ laplace_zp(V(in), '{z, 0.0}, '{p, 0.0});",
+        |s| root_poly(&[-1e4, 0.0], s) / root_poly(&[-1e3, 0.0], s),
+    )
+}
+
+pub fn zp_param_origin() -> Result<()> {
+    check_stmt(
+        "lap_zp_par0",
+        "parameter real z = 0.0; parameter real p = -1e3;",
+        "V(out) <+ laplace_zp(V(in), '{z, 0.0}, '{p, 0.0});",
+        |s| root_poly(&[0.0, 0.0], s) / root_poly(&[-1e3, 0.0], s),
+    )
+}
+
+// more zeros than poles: the quotient of numerator by denominator is a polynomial in s,
+// here the differentiator 1e-3 s
+pub fn nd_more_zeros() -> Result<()> {
+    check("lap_nd_diff", "laplace_nd(V(in), '{0.0, 1e-3}, '{1.0})", |s| poly(&[0.0, 1e-3], s))
+}
+
+// two more zeros than poles, with a remainder
+pub fn nd_more_zeros_2() -> Result<()> {
+    check("lap_nd_imp", "laplace_nd(V(in), '{1.0, 2e-3, 3e-7, 1e-11}, '{1.0, 1e-4})", |s| {
+        poly(&[1.0, 2e-3, 3e-7, 1e-11], s) / poly(&[1.0, 1e-4], s)
+    })
+}
+
+// a zero and no pole: 1 - s/z
+pub fn zd_no_poles() -> Result<()> {
+    check("lap_zd_nopole", "laplace_zd(V(in), '{-1e4, 0.0}, '{1.0})", |s| {
+        root_poly(&[-1e4, 0.0], s)
     })
 }
 

@@ -314,16 +314,28 @@ impl ast::Literal {
     }
 }
 
+/// The text of a number without the underscores that may separate its digits
+/// (`1_000_000`, `236.123_763e-12`). Verilog-AMS 2023, A.8.7:
+/// `unsigned_number ::= decimal_digit { _ | decimal_digit }`. The lexer makes one token
+/// of such a number; the standard library does not parse the underscores.
+fn without_underscores(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.contains('_') {
+        src.replace('_', "").into()
+    } else {
+        src.into()
+    }
+}
+
 impl ast::StdRealNumber {
     pub fn value(&self) -> f64 {
-        let src = self.syntax.text();
+        let src = without_underscores(self.syntax.text());
         src.parse().unwrap()
     }
 }
 
 impl ast::SiRealNumber {
     pub fn value(&self) -> f64 {
-        let src = self.syntax.text();
+        let src = without_underscores(self.syntax.text());
         let (src, scale_char) = src.split_at(src.len() - 1);
         let exp = match scale_char {
             "T" => 12,
@@ -349,7 +361,7 @@ impl ast::IntNumber {
     /// it as an error, since a bare digit-string with no `.`/exponent is still a perfectly
     /// valid (if unusually spelled) real-number literal wherever a `real` is expected.
     pub fn value(&self) -> Option<i32> {
-        self.syntax.text().parse().ok()
+        without_underscores(self.syntax.text()).parse().ok()
     }
 
     /// Parses this integer literal's text as an `f64`. Always succeeds for any token the
@@ -357,7 +369,9 @@ impl ast::IntNumber {
     /// and never exceeds f64's much larger range) -- the fallback for `value()` returning
     /// `None`.
     pub fn value_as_f64(&self) -> f64 {
-        self.syntax.text().parse().expect("IntNumber token must be valid float syntax too")
+        without_underscores(self.syntax.text())
+            .parse()
+            .expect("IntNumber token must be valid float syntax too")
     }
 }
 

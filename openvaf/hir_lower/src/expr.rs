@@ -83,7 +83,7 @@ impl BodyLoweringCtx<'_, '_, '_> {
         let is_inf = self.body.as_literal(arg) == Some(&Literal::Inf);
         let arg_ = self.lower_expr(arg);
         match op {
-            UnaryOp::BitNegate => self.ctx.ins().ineg(arg_),
+            UnaryOp::BitNegate => self.ctx.ins().inot(arg_),
             UnaryOp::Not => self.ctx.ins().bnot(arg_),
             UnaryOp::Neg => {
                 // Special case INFINITY

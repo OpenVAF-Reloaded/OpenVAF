@@ -1206,6 +1206,7 @@ harness! {
         Test::new("atan2_derivative", &math::atan2_derivative),
         Test::new("real_modulus_derivative", &math::real_modulus_derivative),
         Test::new("bitwise_negation", &math::bitwise_negation),
+        Test::new("shift_right_constant", &math::shift_right_constant),
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),

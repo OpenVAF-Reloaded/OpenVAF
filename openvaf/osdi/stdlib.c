@@ -823,13 +823,16 @@ int fmt_char_idx(double val) {
   return pos;
 }
 
+// The text of val for %b: its binary digits without leading zeros ("0" for 0,
+// 32 digits for a negative value). The caller frees it.
 char *fmt_binary(int val) {
-  int len = 32 - __builtin_clz(val);
+  // __builtin_clz(0) is undefined
+  int len = val == 0 ? 1 : 32 - __builtin_clz(val);
   char *res = malloc(len + 1);
-  res[len] = '\0';
-  if (len == 0) {
-    return res;
+  if (res == NULL) {
+    return NULL;
   }
+  res[len] = '\0';
   for (int i = 1; i < len + 1; i++) {
     if (val & 1) {
       res[len - i] = '1';

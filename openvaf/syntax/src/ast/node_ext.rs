@@ -330,6 +330,17 @@ impl Constraint {
             Some(ConstraintValue::Val(self.expr()?))
         }
     }
+
+    /// The values of the constraint: a range, one value, or every value of a list. The
+    /// values of a string parameter are given by a list, `from '{"a", "b"}` (Verilog-AMS
+    /// 2023, 3.4.2), whose strings are the children of this node.
+    pub fn vals(&self) -> Vec<ConstraintValue> {
+        if let Some(range) = self.range() {
+            vec![ConstraintValue::Range(range)]
+        } else {
+            support::children::<Expr>(self.syntax()).map(ConstraintValue::Val).collect()
+        }
+    }
 }
 
 impl Function {

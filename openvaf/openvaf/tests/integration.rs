@@ -1046,6 +1046,55 @@ endmodule
     Ok(())
 }
 
+/// The values of a string parameter are given by a list, `from '{"a", "b"}` or
+/// `exclude '{"a", "b"}` (Verilog-AMS 2023, 3.4.2). Every string of the list counts.
+fn string_param_range_test() -> Result<()> {
+    let src = r#"`include "disciplines.vams"
+module string_range(p, n);
+    inout p, n;
+    electrical p, n;
+    parameter string one = "only" from '{ "only" };
+    parameter string from3 = "aa" from '{ "aa", "bb", "cc" };
+    parameter string excl2 = "zz" exclude '{ "aa", "bb" };
+    parameter string both = "aa" from '{ "aa", "bb", "cc" } exclude '{ "bb" };
+    analog I(p, n) <+ 1e-3 * V(p, n);
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_string_param_range_test.va");
+    std::fs::write(&root_file, src)?;
+    let cases: [(&str, &'static std::ffi::CStr, bool); 13] = [
+        ("one", c"only", true),
+        ("one", c"other", false),
+        ("from3", c"aa", true),
+        ("from3", c"bb", true),
+        ("from3", c"cc", true),
+        ("from3", c"dd", false),
+        ("excl2", c"aa", false),
+        ("excl2", c"bb", false),
+        ("excl2", c"cc", true),
+        ("both", c"aa", true),
+        ("both", c"bb", false),
+        ("both", c"cc", true),
+        ("both", c"dd", false),
+    ];
+    for compact in [true, false] {
+        let desc = &compile_and_load_modules(&root_file, compact)[0];
+        for (name, val, allowed) in cases {
+            let model = desc.new_model();
+            model.set_str_param(desc.param_id(name), val);
+            let res = model.process_params();
+            assert_eq!(
+                res.is_ok(),
+                allowed,
+                "{name} = {val:?} (compact: {compact}) is {}: {res:?}",
+                if allowed { "allowed" } else { "not allowed" }
+            );
+        }
+    }
+    Ok(())
+}
+
 harness! {
     // TODO: run this in CI, somehow this test is flakey tough regarding the linker invocation (and really slow)
     Test::from_dir("integration", &integration_test, &ignore_dev_tests, &project_root().join("integration_tests")),
@@ -1059,6 +1108,7 @@ harness! {
         Test::new("$limit", &test_limit),
         Test::new("noise", &test_noise),
         Test::new("absdelay_maxdelay_offset", &absdelay_maxdelay_offset_test),
+        Test::new("string_param_range", &string_param_range_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("slew", &slew_test),

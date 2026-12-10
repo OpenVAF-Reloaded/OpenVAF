@@ -33,6 +33,12 @@ impl OsdiDescriptor {
         unsafe { slice::from_raw_parts(self.param_opvar, self.num_params as usize) }
     }
 
+    /// The id of the parameter `name`, as `access` takes it
+    pub fn param_id(&self, name: &str) -> u32 {
+        let pos = self.params().iter().position(|param| unsafe { osdi_str(*param.name) } == name);
+        pos.unwrap_or_else(|| panic!("no parameter '{name}'")) as u32
+    }
+
     pub fn collapsible(&self) -> &[OsdiNodePair] {
         // SAFETY: self.data is a valid allocation and the descriptor is assumed valid
         unsafe { slice::from_raw_parts(self.collapsible, self.num_collapsible as usize) }
@@ -183,6 +189,15 @@ impl OsdiModel {
             unreachable!("invalid parameter access")
         }
         unsafe { ptr.write(val) };
+    }
+
+    pub fn set_str_param(&self, param: u32, val: &'static CStr) {
+        let ptr = self.descriptor.access(ptr::null_mut(), self.data, param, ACCESS_FLAG_SET);
+        let ptr = ptr as *mut *const c_char;
+        if ptr.is_null() {
+            unreachable!("invalid parameter access")
+        }
+        unsafe { ptr.write(val.as_ptr()) };
     }
 
     pub fn new_instance(&self) -> OsdiInstance {

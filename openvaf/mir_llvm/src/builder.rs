@@ -985,7 +985,9 @@ impl<'ll> Builder<'_, '_, 'll> {
                 }
                 FastMathMode::Partial => {
                     // Set specific fast-math flags
-                    let fast_math_flags: c_uint = 0x01 | 0x02 | 0x10; // Reassoc | Reciprocal | Contract
+                    let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAllowReassoc
+                        | llvm_sys::LLVMFastMathAllowReciprocal
+                        | llvm_sys::LLVMFastMathAllowContract;
                     unsafe {
                         llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
                     }

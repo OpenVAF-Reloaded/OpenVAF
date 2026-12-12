@@ -45,6 +45,24 @@ fn link_diode() -> Result {
     Ok(())
 }
 
+/// Code from automatic differentiation carries the fast-math flags reassoc,
+/// arcp and contract. It must not carry nnan.
+fn fast_math_flags() -> Result {
+    let sh = xshell::Shell::new().unwrap();
+    sh.change_dir(project_root());
+    let openvaf = cargo_bin("openvaf-r");
+    let out = target_dir().join("diode_fast_math.osdi");
+    let ir = xshell::cmd!(
+        sh,
+        "{openvaf} -O 0 --dump-unopt-ir integration_tests/DIODE/diode.va -o {out}"
+    )
+    .read()?;
+    sh.remove_path(&out)?;
+    assert!(ir.contains("fmul reassoc arcp contract double"), "no contractable fmul");
+    assert!(!ir.contains("reassoc nnan arcp"), "nnan is set");
+    Ok(())
+}
+
 /// Whether a WebAssembly linker can be found, the same way the linker crate
 /// looks for one (OPENVAF_WASM_LD, $EMSDK/upstream/bin/wasm-ld, wasm-ld).
 fn have_wasm_ld() -> bool {
@@ -103,6 +121,7 @@ fn link_diode_wasm() -> Result {
 harness! {
     Test::new("cli::link_diode", &link_diode),
     Test::new("cli::link_diode_wasm", &link_diode_wasm),
+    Test::new("cli::fast_math_flags", &fast_math_flags),
     Test::from_list(
         "cli::smoke_test",
          &smoke_test,

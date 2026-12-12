@@ -103,7 +103,9 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                             2,
                             UNNAMED,
                         );
-                        let fast_math_flags: c_uint = 0x01 | 0x02 | 0x10; // Reassoc | Reciprocal | Contract
+                        let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAllowReassoc
+                            | llvm_sys::LLVMFastMathAllowReciprocal
+                            | llvm_sys::LLVMFastMathAllowContract;
                         llvm_sys::core::LLVMSetFastMathFlags(freq_exp, fast_math_flags);
 
                         pwr = &*LLVMBuildFDiv(

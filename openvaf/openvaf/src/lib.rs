@@ -16,7 +16,7 @@ use std::fs::{create_dir_all, remove_file};
 use std::io::Write;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use basedb::diagnostics::{ConsoleSink, DiagnosticSink};
 pub use basedb::lints::{builtin as builtin_lints, LintLevel};
 use basedb::BaseDB;
@@ -204,6 +204,10 @@ pub fn compile(opts: &Opts) -> Result<CompilationTermination> {
     let back = LLVMBackend::new(&opts.codegen_opts, &opts.target, opts.target_cpu.clone(), &[]);
     if opts.dry_run {
         return Ok(CompilationTermination::Compiled { lib_file });
+    }
+    osdi::initialize_llvm();
+    if let Err(err) = unsafe { back.check_target_cpu() } {
+        bail!(err);
     }
     // HIR lowering into MIR happens here
     let (paths, compiled_modules, literals) = osdi::compile(

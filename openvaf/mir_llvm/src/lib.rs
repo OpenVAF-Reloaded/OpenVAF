@@ -213,6 +213,81 @@ impl<'t> LLVMBackend<'t> {
     pub fn target(&self) -> &'t Target {
         self.target
     }
+
+    /// Checks that LLVM knows the target CPU. LLVM only warns about an unknown
+    /// name and the C API has no query for it, so the warning is read from stderr.
+    ///
+    /// # Safety
+    ///
+    /// Calls the LLVM-C Api and redirects stderr. No other thread may be running.
+    pub unsafe fn check_target_cpu(&self) -> Result<(), String> {
+        let unknown = || {
+            format!(
+                "unknown target CPU '{}' for target {}",
+                self.target_cpu, self.target.llvm_target
+            )
+        };
+        // LLVM takes this name as a request to list its CPUs.
+        if self.target_cpu == "help" {
+            return Err(unknown());
+        }
+        let (tm, warnings) = capture_stderr(|| {
+            create_target(
+                &self.target.llvm_target,
+                &self.target_cpu,
+                &self.features,
+                LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+                llvm_sys::target_machine::LLVMRelocMode::LLVMRelocPIC,
+                llvm_sys::target_machine::LLVMCodeModel::LLVMCodeModelDefault,
+            )
+        });
+        llvm_sys::target_machine::LLVMDisposeTargetMachine(tm.map_err(|err| err.to_string())?);
+        if warnings.contains("is not a recognized processor") {
+            return Err(unknown());
+        }
+        eprint!("{warnings}");
+        Ok(())
+    }
+}
+
+/// Runs `f` and returns its result and what was written to stderr meanwhile.
+#[cfg(unix)]
+unsafe fn capture_stderr<T>(f: impl FnOnce() -> T) -> (T, String) {
+    let tmp = libc::tmpfile();
+    if tmp.is_null() {
+        return (f(), String::new());
+    }
+    let saved = libc::dup(2);
+    if saved < 0 {
+        libc::fclose(tmp);
+        return (f(), String::new());
+    }
+    if libc::dup2(libc::fileno(tmp), 2) < 0 {
+        libc::close(saved);
+        libc::fclose(tmp);
+        return (f(), String::new());
+    }
+    let res = f();
+    libc::dup2(saved, 2);
+    libc::close(saved);
+
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    libc::rewind(tmp);
+    loop {
+        let len = libc::fread(buf.as_mut_ptr() as *mut c_void, 1, buf.len(), tmp);
+        if len == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..len]);
+    }
+    libc::fclose(tmp);
+    (res, String::from_utf8_lossy(&out).into_owned())
+}
+
+#[cfg(not(unix))]
+unsafe fn capture_stderr<T>(f: impl FnOnce() -> T) -> (T, String) {
+    (f(), String::new())
 }
 
 impl Drop for LLVMBackend<'_> {

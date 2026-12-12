@@ -45,6 +45,28 @@ fn link_diode() -> Result {
     Ok(())
 }
 
+/// A CPU name unknown to LLVM is an error and no library is written.
+fn unknown_target_cpu() -> Result {
+    if !cfg!(unix) {
+        eprintln!("skipping cli::unknown_target_cpu: CPU names are only checked on unix");
+        return Ok(());
+    }
+    let sh = xshell::Shell::new().unwrap();
+    sh.change_dir(project_root());
+    let openvaf = cargo_bin("openvaf-r");
+    let out = target_dir().join("diode_unknown_cpu.osdi");
+    let output = xshell::cmd!(
+        sh,
+        "{openvaf} -O 0 --target_cpu no-such-cpu integration_tests/DIODE/diode.va -o {out}"
+    )
+    .ignore_status()
+    .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown target CPU 'no-such-cpu' for target"), "{stderr}");
+    assert!(!out.exists(), "a library was written");
+    Ok(())
+}
+
 /// Whether a WebAssembly linker can be found, the same way the linker crate
 /// looks for one (OPENVAF_WASM_LD, $EMSDK/upstream/bin/wasm-ld, wasm-ld).
 fn have_wasm_ld() -> bool {
@@ -103,6 +125,7 @@ fn link_diode_wasm() -> Result {
 harness! {
     Test::new("cli::link_diode", &link_diode),
     Test::new("cli::link_diode_wasm", &link_diode_wasm),
+    Test::new("cli::unknown_target_cpu", &unknown_target_cpu),
     Test::from_list(
         "cli::smoke_test",
          &smoke_test,

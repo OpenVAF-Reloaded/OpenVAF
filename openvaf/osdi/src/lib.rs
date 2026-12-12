@@ -62,7 +62,7 @@ use llvm_sys::target::{LLVM_InitializeNativeAsmPrinter, LLVM_InitializeNativeTar
 
 static LLVM_INIT: Once = Once::new();
 
-fn initialize_llvm() {
+pub fn initialize_llvm() {
     LLVM_INIT.call_once(|| unsafe {
         if LLVM_InitializeNativeTarget() != 0 {
             panic!("Failed to initialize native target");

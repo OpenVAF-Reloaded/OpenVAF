@@ -8,8 +8,8 @@ use lasso::Rodeo;
 use llvm_sys::core::{
     LLVMAddIncoming, LLVMAppendBasicBlockInContext, LLVMBuildAdd, LLVMBuildAlloca,
     LLVMBuildArrayMalloc, LLVMBuildBr, LLVMBuildCall2, LLVMBuildCondBr, LLVMBuildFMul,
-    LLVMBuildICmp, LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi, LLVMBuildZExt,
-    LLVMGetFirstFunction, LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration,
+    LLVMBuildFree, LLVMBuildICmp, LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi,
+    LLVMBuildZExt, LLVMGetFirstFunction, LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration,
     LLVMPositionBuilderAtEnd, LLVMSetLinkage, LLVMSetUnnamedAddress,
 };
 use llvm_sys::{LLVMIntPredicate, LLVMLinkage, LLVMUnnamedAddr, LLVMValue};
@@ -402,6 +402,11 @@ fn print_callback<'ll>(
             NonNull::from(fun).as_ptr(),
             UNNAMED,
         );
+        let free_bb = LLVMAppendBasicBlockInContext(
+            NonNull::from(cx.llcx).as_ptr(),
+            NonNull::from(fun).as_ptr(),
+            UNNAMED,
+        );
         let err_bb = LLVMAppendBasicBlockInContext(
             NonNull::from(cx.llcx).as_ptr(),
             NonNull::from(fun).as_ptr(),
@@ -569,7 +574,13 @@ fn print_callback<'ll>(
             NonNull::from(cx.const_int(0)).as_ptr(),
             UNNAMED,
         );
-        LLVMBuildCondBr(llbuilder, is_err, err_bb, exit_bb);
+        LLVMBuildCondBr(llbuilder, is_err, free_bb, exit_bb);
+
+        // Writing failed: the format string is logged instead of the message (with LOG_FMT_ERR,
+        // the simulator does not free it), so the message buffer must be freed here
+        LLVMPositionBuilderAtEnd(llbuilder, free_bb);
+        LLVMBuildFree(llbuilder, ptr);
+        LLVMBuildBr(llbuilder, err_bb);
 
         // Print IR after building the write block
         //print_module_ir(cx, "After building the write block");

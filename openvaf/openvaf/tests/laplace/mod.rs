@@ -321,6 +321,17 @@ pub fn nd_zero_top() -> Result<()> {
     Ok(())
 }
 
+// zero coefficients at the top of the denominator do not count for its degree either:
+// 1 + 1e-3 s + 0 s^2 is a first order denominator, not one divided by its zero coefficient
+pub fn nd_zero_top_den() -> Result<()> {
+    let filter = "laplace_nd(V(in), '{1.0}, '{1.0, 1e-3, 0.0, 0})";
+    check("lap_nd_zero_den", filter, |s| c(1.0, 0.0) / poly(&[1.0, 1e-3], s))?;
+    let nodes = num_nodes("lap_nd_zero_den_n", filter)?;
+    let expected = num_nodes("lap_nd_zero_den_ref", "laplace_nd(V(in), '{1.0}, '{1.0, 1e-3})")?;
+    assert_eq!(nodes, expected, "lap_nd_zero_den: unknowns for zero coefficients");
+    Ok(())
+}
+
 // LRM 4.5.11: the zeros argument may be a null argument
 #[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_null_zeros() -> Result<()> {

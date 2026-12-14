@@ -122,6 +122,14 @@ pub enum BodyValidationDiagnostic {
         func: BuiltIn,
         len: u32,
     },
+
+    /// The denominator coefficients of a `laplace_nd`/`laplace_zd` filter are empty or all
+    /// literal zeros: the transfer function has a denominator of zero. `expr` is the vector
+    /// argument.
+    LaplaceZeroDenominator {
+        expr: ExprId,
+        func: BuiltIn,
+    },
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -987,6 +995,27 @@ impl ExprValidator<'_, '_> {
                                 func,
                                 len: *len,
                             });
+                        }
+                    }
+                }
+
+                // Denominator coefficients that are empty or all literal zeros: the
+                // denominator is zero. (Only literals are known here; an array variable
+                // or a parameter is not checked.)
+                if matches!(func, BuiltIn::laplace_nd | BuiltIn::laplace_zd) {
+                    if let Some(&den) = args.get(2) {
+                        if let Expr::Array(elems) = &self.parent.body.exprs[den] {
+                            let is_zero = |&e: &ExprId| match self.parent.body.exprs[e] {
+                                Expr::Literal(Literal::Int(0)) => true,
+                                Expr::Literal(Literal::Float(val)) => f64::from(val) == 0.0,
+                                _ => false,
+                            };
+                            if elems.iter().all(is_zero) {
+                                self.report(BodyValidationDiagnostic::LaplaceZeroDenominator {
+                                    expr: den,
+                                    func,
+                                });
+                            }
                         }
                     }
                 }

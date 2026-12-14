@@ -1,0 +1,18 @@
+error: the denominator of 'laplace_nd' is zero
+   --> /laplace_zero_denominator.va:11:45
+   |
+11 |         V(out) <+ laplace_nd(V(in), '{1.0}, '{0.0, 0});
+   |                                             ^^^^^^^^^ no coefficient other than zero
+
+error: the denominator of 'laplace_zd' is zero
+   --> /laplace_zero_denominator.va:12:51
+   |
+12 |         V(out) <+ laplace_zd(V(in), '{-1e4, 0.0}, '{0});
+   |                                                   ^^^^ no coefficient other than zero
+
+error: the denominator of 'laplace_nd' is zero
+   --> /laplace_zero_denominator.va:13:45
+   |
+13 |         V(out) <+ laplace_nd(V(in), '{1.0}, '{});
+   |                                             ^^^ no coefficient other than zero
+

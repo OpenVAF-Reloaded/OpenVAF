@@ -1163,6 +1163,14 @@ impl BodyLoweringCtx<'_, '_, '_> {
     /// feedthrough, and every further power of `s` is one more unknown, the time derivative of
     /// the one before it.
     fn laplace_state_space(&mut self, input: Value, num: &[Value], den: &[Value]) -> Value {
+        // Coefficients that are zero at compile time at the top of the denominator do not
+        // count for its degree: the highest coefficient is divided by. A denominator of
+        // literal zeros only is rejected by the validation; should one get here, its
+        // lowest coefficient is kept.
+        let den_len = den.iter().rposition(|&a| a != F_ZERO).map_or(1, |i| i + 1);
+        let den = &den[..den_len.min(den.len())];
+        assert!(!den.is_empty(), "laplace filter without denominator coefficients");
+
         let n = den.len() - 1;
         let a_n = den[n];
 

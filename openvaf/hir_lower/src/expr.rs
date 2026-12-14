@@ -1085,6 +1085,11 @@ impl BodyLoweringCtx<'_, '_, '_> {
         elem_ids
             .iter()
             .map(|&e| {
+                // A literal 0 is F_ZERO, also in a vector that casts its integers: zero
+                // stays recognizable as zero (see laplace_state_space)
+                if matches!(self.body.get_expr(e), Expr::Literal(Literal::Int(0))) {
+                    return F_ZERO;
+                }
                 let val = self.lower_expr(e);
                 match self.resolved_ty(e) {
                     Type::Integer => self.ctx.insert_cast(val, &Type::Integer, &Type::Real),
@@ -1160,6 +1165,12 @@ impl BodyLoweringCtx<'_, '_, '_> {
     fn laplace_state_space(&mut self, input: Value, num: &[Value], den: &[Value]) -> Value {
         let n = den.len() - 1;
         let a_n = den[n];
+
+        // Coefficients that are zero at compile time at the top of the numerator do not
+        // count for its degree: each of them would add a quotient term of zero, with an
+        // equation of its own for one more time derivative.
+        let num_len = num.iter().rposition(|&b| b != F_ZERO).map_or(0, |i| i + 1);
+        let num = &num[..num_len];
 
         let mut rem = num.to_vec();
         let mut quot = vec![F_ZERO; num.len().saturating_sub(n)];

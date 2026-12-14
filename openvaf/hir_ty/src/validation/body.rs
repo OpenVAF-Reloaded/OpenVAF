@@ -4,7 +4,7 @@ use ahash::{HashMap, HashSet};
 use hir_def::body::Body;
 use hir_def::{
     BranchId, BuiltIn, DefWithBodyId, Expr, ExprId, FunctionArgLoc, FunctionId, Literal, Lookup,
-    NatureId, NodeId, ParamId, Path, Stmt, StmtId, VarId,
+    NatureId, NodeId, ParamId, Path, Stmt, StmtId, Type, VarId,
 };
 use stdx::impl_display;
 use syntax::ast::AssignOp;
@@ -112,6 +112,15 @@ pub enum BodyValidationDiagnostic {
         expr: ExprId,
         kind: IllegalRandomKind,
         fun: Option<FunctionId>,
+    },
+
+    /// A vector of roots of a `laplace_*` filter has an odd number of elements: roots are
+    /// pairs of a real and an imaginary part (Verilog-AMS 2023, 4.5.11.1). `expr` is the
+    /// vector argument.
+    LaplaceOddRoots {
+        expr: ExprId,
+        func: BuiltIn,
+        len: u32,
     },
 }
 
@@ -955,12 +964,33 @@ impl ExprValidator<'_, '_> {
             }
 
             (
-                BuiltIn::laplace_nd
+                func @ (BuiltIn::laplace_nd
                 | BuiltIn::laplace_np
                 | BuiltIn::laplace_zp
-                | BuiltIn::laplace_zd,
+                | BuiltIn::laplace_zd),
                 Some(_),
             ) => {
+                // Roots are pairs of a real and an imaginary part (Verilog-AMS 2023,
+                // 4.5.11.1): a vector of roots must have an even number of elements
+                let roots: &[usize] = match func {
+                    BuiltIn::laplace_zp => &[1, 2],
+                    BuiltIn::laplace_zd => &[1],
+                    BuiltIn::laplace_np => &[2],
+                    _ => &[],
+                };
+                for &i in roots {
+                    let Some(&arg) = args.get(i) else { continue };
+                    if let Ty::Val(Type::Array { len, .. }) = &self.parent.infer.expr_types[arg] {
+                        if len % 2 != 0 {
+                            self.report(BodyValidationDiagnostic::LaplaceOddRoots {
+                                expr: arg,
+                                func,
+                                len: *len,
+                            });
+                        }
+                    }
+                }
+
                 // args[0] (input signal) and args[1]/args[2] (num/den, or zero/pole) are
                 // validated normally below: num/den may be either an array literal (whose
                 // elements may be ordinary runtime expressions, e.g. parameters) or a bare

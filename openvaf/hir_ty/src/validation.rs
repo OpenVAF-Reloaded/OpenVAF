@@ -400,6 +400,24 @@ impl Diagnostic for BodyValidationDiagnosticWrapped<'_> {
 
                 res
             }
+            BodyValidationDiagnostic::LaplaceOddRoots { expr, func, len } => {
+                let FileSpan { range, file } = self.expr_src(expr);
+                let elements = if len == 1 { "element" } else { "elements" };
+                Report::error()
+                    .with_message(format!(
+                        "the roots of '{func:?}' are pairs of a real and an imaginary part, but this vector has {len} {elements}"
+                    ))
+                    .with_labels(vec![Label {
+                        style: LabelStyle::Primary,
+                        file_id: file,
+                        range: range.into(),
+                        message: "odd number of elements".to_owned(),
+                    }])
+                    .with_notes(vec![
+                        "help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)"
+                            .to_owned(),
+                    ])
+            }
             BodyValidationDiagnostic::UnsupportedFunction { expr, func } => {
                 let FileSpan { range, file } = self.expr_src(expr);
 

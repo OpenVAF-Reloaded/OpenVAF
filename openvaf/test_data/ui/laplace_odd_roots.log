@@ -1,0 +1,40 @@
+error: the roots of 'laplace_zp' are pairs of a real and an imaginary part, but this vector has 1 element
+   --> /laplace_odd_roots.va:16:37
+   |
+16 |         V(out) <+ laplace_zp(V(in), '{-1e4}, '{-1e3, 0.0, -1e5});
+   |                                     ^^^^^^^ odd number of elements
+   |
+   = help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)
+
+error: the roots of 'laplace_zp' are pairs of a real and an imaginary part, but this vector has 3 elements
+   --> /laplace_odd_roots.va:16:46
+   |
+16 |         V(out) <+ laplace_zp(V(in), '{-1e4}, '{-1e3, 0.0, -1e5});
+   |                                              ^^^^^^^^^^^^^^^^^^ odd number of elements
+   |
+   = help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)
+
+error: the roots of 'laplace_np' are pairs of a real and an imaginary part, but this vector has 1 element
+   --> /laplace_odd_roots.va:17:51
+   |
+17 |         V(out) <+ laplace_np(V(in), '{1.0, 2e-3}, '{-1e3});
+   |                                                   ^^^^^^^ odd number of elements
+   |
+   = help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)
+
+error: the roots of 'laplace_zd' are pairs of a real and an imaginary part, but this vector has 3 elements
+   --> /laplace_odd_roots.va:18:37
+   |
+18 |         V(out) <+ laplace_zd(V(in), '{-1e4, 0.0, -1e5}, '{1.0, 1e-3});
+   |                                     ^^^^^^^^^^^^^^^^^^ odd number of elements
+   |
+   = help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)
+
+error: the roots of 'laplace_zp' are pairs of a real and an imaginary part, but this vector has 3 elements
+   --> /laplace_odd_roots.va:19:51
+   |
+19 |         V(out) <+ laplace_zp(V(in), '{-1e4, 0.0}, p);
+   |                                                   ^ odd number of elements
+   |
+   = help: write a real root r as r, 0.0 (Verilog-AMS 2023, 4.5.11.1)
+

@@ -294,6 +294,33 @@ pub fn zd_no_poles() -> Result<()> {
     })
 }
 
+/// Number of nodes (terminals and internal unknowns) of `V(out) <+ <filter>;`
+fn num_nodes(name: &str, filter: &str) -> Result<u32> {
+    let src = format!(
+        "`include \"disciplines.vams\"\n\
+         module {name}(in, out);\n\
+         \x20   inout in, out;\n\
+         \x20   electrical in, out;\n\
+         \x20   analog V(out) <+ {filter};\n\
+         endmodule\n"
+    );
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join(format!("openvaf_laplace_{name}.va"));
+    std::fs::write(&root_file, src)?;
+    Ok(compile_and_load(&root_file).num_nodes)
+}
+
+// zero coefficients at the top of the numerator (real and integer) do not count for its
+// degree: no equations for powers of s whose coefficient is zero
+pub fn nd_zero_top() -> Result<()> {
+    let filter = "laplace_nd(V(in), '{1.0, 0.0, 0}, '{1.0, 1e-3})";
+    check("lap_nd_zero_top", filter, |s| c(1.0, 0.0) / poly(&[1.0, 1e-3], s))?;
+    let nodes = num_nodes("lap_nd_zero_top_n", filter)?;
+    let expected = num_nodes("lap_nd_zero_top_ref", "laplace_nd(V(in), '{1.0}, '{1.0, 1e-3})")?;
+    assert_eq!(nodes, expected, "lap_nd_zero_top: unknowns for zero coefficients");
+    Ok(())
+}
+
 // LRM 4.5.11: the zeros argument may be a null argument
 #[allow(dead_code)] // disabled in integration.rs until fixed
 pub fn zp_null_zeros() -> Result<()> {

@@ -1099,7 +1099,8 @@ harness! {
         Test::new("laplace_zp_param_origin", &laplace::zp_param_origin),
         Test::new("laplace_nd_more_zeros", &laplace::nd_more_zeros),
         Test::new("laplace_nd_more_zeros_2", &laplace::nd_more_zeros_2),
-        Test::new("laplace_zd_no_poles", &laplace::zd_no_poles)
+        Test::new("laplace_zd_no_poles", &laplace::zd_no_poles),
+        Test::new("laplace_nd_zero_top", &laplace::nd_zero_top)
         // Disabled until the enhancement in brackets fixes the bug it exposes:
         // the null argument `laplace_zp(x, , p)` is a syntax error (E453)
         // Test::new("laplace_zp_null_zeros", &laplace::zp_null_zeros)

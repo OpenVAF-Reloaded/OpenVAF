@@ -1,0 +1,21 @@
+`include "disciplines.vams"
+module laplace_odd_roots(in, out);
+    inout in, out;
+    electrical in, out;
+    real [0:2] p;
+    analog begin
+        p[0] = -1e3; p[1] = 0.0; p[2] = -1e5;
+
+        // valid: roots are (re, im) pairs, coefficients may have any length
+        V(out) <+ laplace_zp(V(in), '{-1e4, 0.0}, '{-1e3, 0.0, -1e5, 0.0});
+        V(out) <+ laplace_nd(V(in), '{1.0, 2e-3, 1e-7}, '{1.0, 1e-3, 1e-7});
+        V(out) <+ laplace_np(V(in), '{1.0, 2e-3, 1e-7}, '{-1e3, 0.0});
+        V(out) <+ laplace_zd(V(in), '{-1e4, 0.0}, '{1.0, 1e-3, 1e-7});
+
+        // rejected: an odd number of elements in a vector of roots
+        V(out) <+ laplace_zp(V(in), '{-1e4}, '{-1e3, 0.0, -1e5});
+        V(out) <+ laplace_np(V(in), '{1.0, 2e-3}, '{-1e3});
+        V(out) <+ laplace_zd(V(in), '{-1e4, 0.0, -1e5}, '{1.0, 1e-3});
+        V(out) <+ laplace_zp(V(in), '{-1e4, 0.0}, p);
+    end
+endmodule

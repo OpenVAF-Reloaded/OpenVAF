@@ -6,11 +6,11 @@ use hir_lower::fmt::{DisplayKind, FmtArg, FmtArgKind};
 use hir_lower::{CallBackKind, HiddenStateKey, HirInterner, RetFlag};
 use lasso::Rodeo;
 use llvm_sys::core::{
-    LLVMAddIncoming, LLVMAppendBasicBlockInContext, LLVMBuildAdd, LLVMBuildArrayMalloc,
-    LLVMBuildBr, LLVMBuildCall2, LLVMBuildCondBr, LLVMBuildFMul, LLVMBuildFree, LLVMBuildICmp,
-    LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi, LLVMBuildZExt, LLVMGetFirstFunction,
-    LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration, LLVMPositionBuilderAtEnd, LLVMSetLinkage,
-    LLVMSetUnnamedAddress,
+    LLVMAddIncoming, LLVMAppendBasicBlockInContext, LLVMBuildAdd, LLVMBuildAlloca,
+    LLVMBuildArrayMalloc, LLVMBuildBr, LLVMBuildCall2, LLVMBuildCondBr, LLVMBuildFMul,
+    LLVMBuildICmp, LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi, LLVMBuildZExt,
+    LLVMGetFirstFunction, LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration,
+    LLVMPositionBuilderAtEnd, LLVMSetLinkage, LLVMSetUnnamedAddress,
 };
 use llvm_sys::{LLVMIntPredicate, LLVMLinkage, LLVMUnnamedAddr, LLVMValue};
 use mir::{FuncRef, Function};
@@ -368,6 +368,10 @@ fn print_module_ir(cx: &CodegenCx, message: &str) {
     }
 }*/
 
+/// Size of the buffer fmt_binary writes into: bits of the converted integer (cx.ty_int()) + 1
+/// for the terminating NUL. Keep in sync with FMT_BINARY_BUF_LEN in osdi/stdlib.c.
+const FMT_BINARY_BUF_LEN: u32 = i32::BITS + 1;
+
 fn print_callback<'ll>(
     cx: &CodegenCx<'_, 'll>,
     kind: hir_lower::fmt::DisplayKind,
@@ -428,23 +432,28 @@ fn print_callback<'ll>(
             cx.get_func_by_name("fmt_char_idx").expect("fmt_char_idx missing from stdlib");
         let fmt_char_idx_ty = cx.ty_func(&[cx.ty_double()], cx.ty_int());
         let fmt_binary = cx.get_func_by_name("fmt_binary").expect("fmt_binary missing from stdlib");
-        let fmt_binary_ty = cx.ty_func(&[cx.ty_int()], cx.ty_ptr());
-        let mut free = Vec::new();
+        let fmt_binary_ty = cx.ty_func(&[cx.ty_int(), cx.ty_ptr()], cx.ty_ptr());
+        let fmt_binary_buf_ty = cx.ty_array(cx.ty_char(), FMT_BINARY_BUF_LEN);
 
         for (i, arg) in arg_tys.iter().enumerate() {
             let val = LLVMGetParam(NonNull::from(fun).as_ptr(), i as u32 + 2);
             match arg.kind {
                 FmtArgKind::Binary => {
-                    let mut val_array = [val];
+                    // the builder is in the entry block, fmt_binary writes into this buffer
+                    let buf = LLVMBuildAlloca(
+                        llbuilder,
+                        NonNull::from(fmt_binary_buf_ty).as_ptr(),
+                        UNNAMED,
+                    );
+                    let mut fmt_args = [val, buf];
                     let formatted_str = LLVMBuildCall2(
                         llbuilder,
                         NonNull::from(fmt_binary_ty).as_ptr(),
                         NonNull::from(fmt_binary).as_ptr(),
-                        val_array.as_mut_ptr(),
-                        1,
+                        fmt_args.as_mut_ptr(),
+                        2,
                         UNNAMED,
                     );
-                    free.push(formatted_str);
                     // the text of the number is the argument of the %s that stands for %b
                     args.push(&*formatted_str);
                 }
@@ -560,9 +569,6 @@ fn print_callback<'ll>(
             NonNull::from(cx.const_int(0)).as_ptr(),
             UNNAMED,
         );
-        for alloc in free.iter() {
-            LLVMBuildFree(llbuilder, *alloc);
-        }
         LLVMBuildCondBr(llbuilder, is_err, err_bb, exit_bb);
 
         // Print IR after building the write block

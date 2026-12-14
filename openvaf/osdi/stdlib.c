@@ -823,26 +823,23 @@ int fmt_char_idx(double val) {
   return pos;
 }
 
-// The text of val for %b: its binary digits without leading zeros ("0" for 0,
-// 32 digits for a negative value). The caller frees it.
-char *fmt_binary(int val) {
-  // __builtin_clz(0) is undefined
-  int len = val == 0 ? 1 : 32 - __builtin_clz(val);
-  char *res = malloc(len + 1);
-  if (res == NULL) {
-    return NULL;
-  }
-  res[len] = '\0';
-  for (int i = 1; i < len + 1; i++) {
-    if (val & 1) {
-      res[len - i] = '1';
-    } else {
-      res[len - i] = '0';
-    }
-    val >>= 1;
-  }
+// Bits of the integer fmt_binary converts + 1 for the terminating NUL.
+// Keep in sync with FMT_BINARY_BUF_LEN in osdi/src/compilation_unit.rs.
+#define FMT_BINARY_BUF_LEN (sizeof(int) * __CHAR_BIT__ + 1)
 
-  return res;
+// Writes the text of val for %b into buf (FMT_BINARY_BUF_LEN bytes, provided
+// by the caller) and returns buf: the binary digits without leading zeros
+// ("0" for 0, all bits for a negative value).
+char *fmt_binary(int val, char *buf) {
+  unsigned int u = (unsigned int)val;
+  // __builtin_clz(0) is undefined
+  int len = u == 0 ? 1 : (int)(FMT_BINARY_BUF_LEN - 1) - __builtin_clz(u);
+  buf[len] = '\0';
+  for (int i = len - 1; i >= 0; i--) {
+    buf[i] = (u & 1) ? '1' : '0';
+    u >>= 1;
+  }
+  return buf;
 }
 
 // $discontinuity(degree): -1 inside a $limit function sets the limiting flag,

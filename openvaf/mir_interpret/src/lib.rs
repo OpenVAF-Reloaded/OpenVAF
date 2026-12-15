@@ -155,7 +155,8 @@ impl<'a> Interpreter<'a> {
             mir::Opcode::Idiv => (args(0).i32() / args(1).i32()).into(),
             mir::Opcode::Irem => (args(0).i32() % args(1).i32()).into(),
             mir::Opcode::Ishl => (args(0).i32() << args(1).i32()).into(),
-            mir::Opcode::Ishr => (args(0).i32() >> args(1).i32()).into(),
+            // zeroes are shifted in, as in the generated code
+            mir::Opcode::Ishr => (((args(0).i32() as u32) >> args(1).i32()) as i32).into(),
             mir::Opcode::Ixor => (args(0).i32() ^ args(1).i32()).into(),
             mir::Opcode::Iand => (args(0).i32() & args(1).i32()).into(),
             mir::Opcode::Ior => (args(0).i32() | args(1).i32()).into(),

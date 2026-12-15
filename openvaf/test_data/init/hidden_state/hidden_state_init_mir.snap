@@ -7,7 +7,7 @@ function %_init(v17, v60, v64) {
     v25 = fconst 0x1.4000000000000p2
     v39 = sconst "<DUMMY>"
                                 block97:
-                                    v16 = fmul v11, v17
+@0003                               v16 = fmul v11, v17
                                     v65 = optbarrier v16
 @0004                               v18 = fdiv v6, v17
                                     v66 = optbarrier v18

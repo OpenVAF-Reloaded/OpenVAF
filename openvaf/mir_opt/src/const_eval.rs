@@ -100,7 +100,9 @@ pub fn eval_unary(func: &mut Function, op: Opcode, val: Const) -> Option<Value> 
             Opcode::IFcast => func.dfg.f64const(val as f64),
             Opcode::IBcast => (val != 0).into(),
             Opcode::Clog2 => {
-                let val = 8 * size_of_val(&val) as i32 - val.leading_zeros() as i32;
+                // ceil(log2(x)) of x taken as unsigned, 0 for x = 0
+                let val = val as u32;
+                let val = if val == 0 { 0 } else { 32 - (val - 1).leading_zeros() as i32 };
                 func.dfg.iconst(val)
             }
             _ => unreachable!("invalid int operation {}", op),

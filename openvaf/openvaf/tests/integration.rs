@@ -1203,6 +1203,7 @@ harness! {
         Test::new("indirect_opamp", &indirect_opamp_test),
         Test::new("step_events", &step_events_test),
         Test::new("ceil_hypot", &math::ceil_hypot),
+        Test::new("clog2", &math::clog2),
         Test::new("atan2_derivative", &math::atan2_derivative),
         Test::new("real_modulus_derivative", &math::real_modulus_derivative),
         Test::new("bitwise_negation", &math::bitwise_negation),

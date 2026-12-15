@@ -131,8 +131,9 @@ impl<'a> Interpreter<'a> {
             mir::Opcode::Ln => f64::ln(args(0).f64()).into(),
             mir::Opcode::Log => f64::log10(args(0).f64()).into(),
             mir::Opcode::Clog2 => {
-                let val = args(0).i32();
-                let val = 8 * size_of_val(&val) as i32 - val.leading_zeros() as i32;
+                // ceil(log2(x)) of x taken as unsigned, 0 for x = 0
+                let val = args(0).i32() as u32;
+                let val = if val == 0 { 0 } else { 32 - (val - 1).leading_zeros() as i32 };
                 val.into()
             }
             mir::Opcode::Floor => f64::floor(args(0).f64()).into(),

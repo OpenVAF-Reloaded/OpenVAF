@@ -793,15 +793,30 @@ impl<'ll> Builder<'_, '_, 'll> {
                 let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
                 llvm_sys::core::LLVMBuildSRem(self.llbuilder, lhs, rhs, UNNAMED)
             }
-            Opcode::Ishl => {
+            Opcode::Ishl | Opcode::Ishr => {
                 let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();
                 let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
-                llvm_sys::core::LLVMBuildShl(self.llbuilder, lhs, rhs, UNNAMED)
-            }
-            Opcode::Ishr => {
-                let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();
-                let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
-                llvm_sys::core::LLVMBuildLShr(self.llbuilder, lhs, rhs, UNNAMED)
+                let shifted = if opcode == Opcode::Ishl {
+                    llvm_sys::core::LLVMBuildShl(self.llbuilder, lhs, rhs, UNNAMED)
+                } else {
+                    llvm_sys::core::LLVMBuildLShr(self.llbuilder, lhs, rhs, UNNAMED)
+                };
+                // A shift by 32 or more gives 0, the amount is unsigned (a negative amount
+                // is a large one). LLVM leaves such a shift undefined, the select hides it.
+                let in_range = LLVMBuildICmp(
+                    self.llbuilder,
+                    llvm_sys::LLVMIntPredicate::LLVMIntULT,
+                    rhs,
+                    NonNull::from(self.cx.const_int(32)).as_ptr(),
+                    UNNAMED,
+                );
+                llvm_sys::core::LLVMBuildSelect(
+                    self.llbuilder,
+                    in_range,
+                    shifted,
+                    NonNull::from(self.cx.const_int(0)).as_ptr(),
+                    UNNAMED,
+                )
             }
             Opcode::Ixor => {
                 let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();

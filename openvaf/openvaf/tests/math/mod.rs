@@ -259,3 +259,60 @@ endmodule
     }
     Ok(())
 }
+
+// A shift by 32 or more gives 0. The amount is unsigned, so a negative amount is a large
+// one. The same with constants (the compiler works the value out), with parameters and with
+// an amount known only when the module is evaluated.
+pub fn shift_out_of_range() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module shift_range_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter integer s = 32, t = 40, neg = -1, h = 31;
+    integer ok, k;
+    analog begin
+        ok = 0;
+        k = floor(32.0 * V(a, b));
+        // constants
+        if ((1 << 32) == 0) ok = ok + 1;
+        if ((-1 >> 32) == 0) ok = ok + 2;
+        if ((1 << -1) == 0) ok = ok + 4;
+        if ((1 << 31) == -2147483647 - 1) ok = ok + 8;
+        if ((-1 >> 31) == 1) ok = ok + 16;
+        // parameters
+        if ((1 << s) == 0) ok = ok + 32;
+        if ((-1 >> t) == 0) ok = ok + 64;
+        if ((1 << neg) == 0) ok = ok + 128;
+        if ((1 << h) == -2147483647 - 1) ok = ok + 256;
+        if ((-1 >> h) == 1) ok = ok + 512;
+        // known when evaluated: k is 32
+        if ((1 << k) == 0 && (-1 >> k) == 0 && (1 << (k - 1)) == -2147483647 - 1)
+            ok = ok + 1024;
+        I(a, b) <+ ok * V(a, b);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_shift_out_of_range_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        sim.set_voltage("a", 1.0);
+        sim.set_voltage("b", 0.0);
+        instance.eval(&model, &mut sim, EvalFlags::empty());
+        instance.load_dae(&model, &mut sim);
+        assert_eq!(sim.read_residual("a").0, 2047.0, "compact = {compact}");
+    }
+    Ok(())
+}

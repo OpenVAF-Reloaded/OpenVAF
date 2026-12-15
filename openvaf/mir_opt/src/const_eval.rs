@@ -11,9 +11,12 @@ pub fn eval_binary(func: &mut Function, op: Opcode, lhs: Const, rhs: Const) -> V
             Opcode::Idiv => func.dfg.iconst(lhs / rhs),
             Opcode::Irem => func.dfg.iconst(lhs % rhs),
 
-            Opcode::Ishl => func.dfg.iconst(lhs << rhs),
-            // zeroes are shifted in, as the instruction does when the module is evaluated
-            Opcode::Ishr => func.dfg.iconst(((lhs as u32) >> rhs) as i32),
+            // Zeroes are shifted in. The amount is unsigned, a shift by 32 or more gives 0
+            // (a negative amount is a large one).
+            Opcode::Ishl => func.dfg.iconst(lhs.checked_shl(rhs as u32).unwrap_or(0)),
+            Opcode::Ishr => {
+                func.dfg.iconst((lhs as u32).checked_shr(rhs as u32).unwrap_or(0) as i32)
+            }
             Opcode::Ixor => func.dfg.iconst(lhs ^ rhs),
             Opcode::Iand => func.dfg.iconst(lhs & rhs),
             Opcode::Ior => func.dfg.iconst(lhs | rhs),

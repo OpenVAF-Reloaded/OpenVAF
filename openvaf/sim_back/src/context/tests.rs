@@ -47,6 +47,7 @@ fn expected_hidden_state(module: &str) -> &'static [&'static str] {
         ],
         "hs_m1" | "hs_m2" | "hs_m3" | "hs_m4" | "hs_m5" | "hs_m6" => &[],
         "hs_ainit" => &["s_ainit_x"],
+        "hs_tran" => &["s_tran_td", "s_tran_tf", "s_tran_tr", "s_tran_x"],
         _ => unreachable!("unknown module {module}"),
     }
 }
@@ -87,7 +88,7 @@ fn hidden_state() {
         fs::read_to_string(openvaf_test_data("hidden_state").join("hidden_state.va")).unwrap();
     let db = CompilationDB::new_virtual(&src).unwrap();
     let modules = crate::collect_modules(&db, false, &mut ConsoleSink::new(&db)).unwrap();
-    assert_eq!(modules.len(), 8);
+    assert_eq!(modules.len(), 9);
     let mut literals = Rodeo::new();
     for module in &modules {
         let name = module.module.name(&db);

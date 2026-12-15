@@ -38,6 +38,8 @@
 //     isolating one case that a detection without the optimistic
 //     initializer assumption gets wrong. Module hs_ainit isolates a variable
 //     that is set in analog initial and carried through the analog block.
+//     Module hs_tran isolates variables read only by the arguments of
+//     transition().
 //     Variable and parameter names are unique across the whole file.
 
 `include "disciplines.vams"
@@ -541,5 +543,31 @@ module hs_ainit(a, b);
     analog begin
         I(a, b) <+ s_ainit_x * V(a, b);
         s_ainit_x = s_ainit_x + V(a, b);
+    end
+endmodule
+
+// TRAN: eval stores the arguments of transition() for the simulator, so they
+// are observable. Variables set only in @(initial_step) and read only by
+// transition() are state. A variable written before transition() reads it is
+// not.
+module hs_tran(a, b);
+    inout a, b;
+    electrical a, b;
+    real s_tran_x;              // input
+    real s_tran_td;             // delay
+    real s_tran_tr;             // rise time
+    real s_tran_tf;             // fall time
+    real n_tran_tr;             // rise time, written before read
+    analog begin
+        @(initial_step) begin
+            s_tran_x = V(a, b);
+            s_tran_td = 1e-6;
+            s_tran_tr = 2e-6;
+            s_tran_tf = 3e-6;
+        end
+        // the time tolerance must be a constant
+        I(a, b) <+ transition(s_tran_x, s_tran_td, s_tran_tr, s_tran_tf, 1e-9);
+        n_tran_tr = 1e-9 * V(a, b);
+        I(a, b) <+ transition(V(a, b), 0, n_tran_tr);
     end
 endmodule

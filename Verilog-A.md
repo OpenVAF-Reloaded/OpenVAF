@@ -59,6 +59,8 @@ To compile a device with hidden state support the command line option `-s` (`--h
 
 See the tests and demos in VACASK to find out more. 
 
+Macros can be defined on the command line. `-D NAME=VALUE` defines the macro `NAME` with the text `VALUE`, just like `` `define NAME VALUE `` at the top of the root file. The text may contain operators and spaces, and a macro with arguments works too (`-D "SUM(x,y)=(x)+(y)"`). `-D NAME` defines the macro without a text, just like `` `define NAME ``: `` `ifdef NAME `` is true and `` `NAME `` expands to nothing. A `` `define `` of the same name in the source overrides the command line with the `macro_overwritten` warning. To make a value in the source a default that the command line can override, guard it with `` `ifndef NAME ``. 
+
 Random generators
 =================
 The Verilog specification IEEE-1364 specifies the random generator and the corresponding code for generating the distributions provided by Verilog/Verilog-AMS. This generator uses a 32-bit state and is not very good (just like other 32-bit state random generators). Furthermore, the approach for generating other distributions from the basic uniform random generator is quite inefficient in IEEE-1364. OpenVAF tries to improve this to some extent by mixing the resulting values, avoiding the skipping of certain combinations, and introducing better algorithms for generating other distributions. The improved generators are used by default. If you want the old IEEE-1364 generators, pass the `--ieee1364` command line option. 

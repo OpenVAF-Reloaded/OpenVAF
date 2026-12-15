@@ -63,7 +63,7 @@ impl<'a> Processor<'a> {
 
         let mut err = Diagnostics::new();
         let mut dst = Vec::new();
-        self.define_command_line_macros(file, &mut dst, &mut err);
+        self.define_command_line_macros(file, &mut err);
         let parser =
             Parser::new(self.arena.get(0), SourceContext::ROOT, working_dir, &mut dst, &mut err);
         self.process_file(parser, &mut err);
@@ -74,12 +74,7 @@ impl<'a> Processor<'a> {
     /// `-D NAME=VALUE`: the macros of the command line that have a text are the `` `define ``
     /// lines of a file of their own ([`COMMAND_LINE_MACROS`]). It is read in front of the
     /// root file, so that the text of such a macro is source text like any other.
-    fn define_command_line_macros(
-        &mut self,
-        root_file: FileId,
-        dst: &mut Vec<Token>,
-        errors: &mut Diagnostics,
-    ) {
+    fn define_command_line_macros(&mut self, root_file: FileId, errors: &mut Diagnostics) {
         if !self.sources.macro_flags(root_file).iter().any(|flag| flag.contains('=')) {
             return;
         }
@@ -91,7 +86,11 @@ impl<'a> Processor<'a> {
                 let workdir = path.parent().unwrap();
                 let decl = FileSpan { file, range: TextRange::up_to(TextSize::of(src)) };
                 let ctx = self.source_map.add_ctx(decl, CtxSpan::dummy());
-                let parser = Parser::new(src, ctx, workdir, dst, errors);
+                // The file holds only `define lines (a text has no line breaks), so its
+                // tokens are the whitespace between them. They are dropped, the root file
+                // starts the output.
+                let mut whitespace = Vec::new();
+                let parser = Parser::new(src, ctx, workdir, &mut whitespace, errors);
                 self.process_file(parser, errors);
             }
             Err(FileReadError::Io(error)) => errors.push(PreprocessorDiagnostic::FileNotFound {

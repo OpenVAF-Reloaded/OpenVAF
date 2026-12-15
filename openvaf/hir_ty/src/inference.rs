@@ -966,6 +966,14 @@ impl Ctx<'_> {
                 self.result.resolved_calls.get(&unknown),
                 self.result.resolved_signatures.get(&unknown),
             ) {
+                // `$abstime` is a simulator parameter like `$temperature`: ddx gives the
+                // partial derivative where `$abstime` appears directly
+                (Some(ResolvedFun::BuiltIn(BuiltIn::abstime)), _) => {
+                    self.result
+                        .diagnostics
+                        .push(InferenceDiagnostic::NonStandardUnknown { e: unknown, stmt });
+                    return;
+                }
                 (Some(ResolvedFun::BuiltIn(fun)), Some(signature)) => (*fun, *signature),
                 // `$temperature` without parentheses has no signature
                 (Some(ResolvedFun::BuiltIn(BuiltIn::temperature)), None) => return,

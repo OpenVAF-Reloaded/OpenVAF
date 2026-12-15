@@ -1,7 +1,7 @@
 `include "disciplines.va"
 
-// The second argument of ddx must be a branch current, a node voltage or
-// $temperature. Everything else is an error.
+// The second argument of ddx must be a branch current, a node voltage,
+// $temperature or $abstime. Everything else is an error.
 module ddx_unknown(a, c);
     inout a, c;
     electrical a, c;
@@ -23,11 +23,11 @@ module ddx_unknown(a, c);
         x = ddx(vgs * vgs, twice(vgs));
         x = ddx(vgs * vgs, sin(vgs));
         x = ddx(vgs * vgs, $vt);
-        x = ddx(vgs * vgs, $abstime);
 
         // these are accepted
         x = ddx(vgs * vgs, V(a));
         x = ddx(vgs * vgs, $temperature);
+        x = ddx(vgs * vgs, $abstime);
         I(a, c) <+ x;
     end
 endmodule

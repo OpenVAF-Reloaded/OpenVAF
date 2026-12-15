@@ -181,3 +181,4 @@ The descriptor structure is backward-compatible with OSDI 0.3 when cast appropri
 - See if PR affects only the feature is it fixing (adding). 
 - See if it affects existing functionality. 
 - Report things that are not ok (have been overseen by the contributor). 
+- Check if equivalent functionality is already present. 

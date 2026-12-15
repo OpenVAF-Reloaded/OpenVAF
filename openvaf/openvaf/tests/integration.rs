@@ -1062,9 +1062,7 @@ module string_range(p, n);
     analog I(p, n) <+ 1e-3 * V(p, n);
 endmodule
 "#;
-    let root_file: Utf8PathBuf =
-        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_string_param_range_test.va");
-    std::fs::write(&root_file, src)?;
+    let tmp_dir = Utf8PathBuf::try_from(std::env::temp_dir())?;
     let cases: [(&str, &'static std::ffi::CStr, bool); 13] = [
         ("one", c"only", true),
         ("one", c"other", false),
@@ -1081,6 +1079,11 @@ endmodule
         ("both", c"dd", false),
     ];
     for compact in [true, false] {
+        // A file of its own for each pass: a library loaded from the same path again is the
+        // one already loaded.
+        let root_file =
+            tmp_dir.join(format!("openvaf_string_param_range_compact_{compact}_test.va"));
+        std::fs::write(&root_file, src)?;
         let desc = &compile_and_load_modules(&root_file, compact)[0];
         for (name, val, allowed) in cases {
             let model = desc.new_model();

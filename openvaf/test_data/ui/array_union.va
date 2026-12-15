@@ -1,0 +1,19 @@
+`include "disciplines.vams"
+
+// The element type of an array literal: the union of the types of its elements.
+module array_union(a, b);
+    inout a, b;
+    electrical a, b;
+    real x;
+    analog begin
+        // No union: the array is an error, not an array of the first element's type.
+        x = {1.0, "a"};
+        x = {"a", 1.0};
+        x = {{1.0, 2.0}, {"a", "b"}};
+        // The union of integer and real is real, also for arrays of arrays
+        // (the assignments are errors only to show the type).
+        x = {{1, 2}, {3.5, 4.5}};
+        x = {{1.5, 2.5}, {3, 4}};
+        I(a, b) <+ laplace_nd(V(a, b), {1.0, "a"}, {1.0, 1.0});
+    end
+endmodule

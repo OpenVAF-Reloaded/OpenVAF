@@ -260,10 +260,13 @@ impl Diagnostic for InferenceDiagnosticWrapped<'_> {
                             style: LabelStyle::Secondary,
                             file_id: file,
                             range: expected_range.into(),
-                            message: format!("expected because this is {}", found_ty),
+                            message: format!("expected because this is {}", expected),
                         },
                     ])
-                    .with_message(format!("type mismatch: {} but found {}", expected, found_ty))
+                    .with_message(format!(
+                        "type mismatch: expected {} but found {}",
+                        expected, found_ty
+                    ))
                     .with_notes(vec!["help: all array elements must have the same type".to_owned()])
             }
             InferenceDiagnostic::InvalidUnknown { e } => {

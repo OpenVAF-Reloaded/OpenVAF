@@ -1,40 +1,40 @@
-error: type mismatch: expected real value but found integer[0:2] value
+error: type mismatch: expected real value but found integer[0:1] value
    --> /array_assign.va:10:13
    |
 10 |         x = {1, 2};
    |             ^^^^^^ expected real value
 
-error: type mismatch: expected real value but found real[0:2] value
+error: type mismatch: expected real value but found real[0:1] value
    --> /array_assign.va:11:13
    |
 11 |         x = {1.0, 2.0};
    |             ^^^^^^^^^^ expected real value
 
-error: type mismatch: expected integer value but found integer[0:2] value
+error: type mismatch: expected integer value but found integer[0:1] value
    --> /array_assign.va:12:13
    |
 12 |         n = {1, 2};
    |             ^^^^^^ expected integer value
 
-error: type mismatch: expected real value but found real[0:2] value
+error: type mismatch: expected real value but found real[0:1] value
    --> /array_assign.va:13:13
    |
 13 |         x = {1, 2.0};
    |             ^^^^^^^^ expected real value
 
-error: type mismatch: expected real value but found integer[0:2][0:2] value
+error: type mismatch: expected real value but found integer[0:1][0:1] value
    --> /array_assign.va:14:13
    |
 14 |         x = {{1, 2}, {3, 4}};
    |             ^^^^^^^^^^^^^^^^ expected real value
 
-error: type mismatch: expected integer value but found integer[0:2] value
+error: type mismatch: expected integer value but found integer[0:1] value
    --> /array_assign.va:15:13
    |
 15 |         if ({1, 2})
    |             ^^^^^^ expected integer value
 
-error: type mismatch: expected integer value but found integer[0:2] value
+error: type mismatch: expected integer value but found integer[0:1] value
    --> /array_assign.va:17:23
    |
 17 |         $strobe("%d", {1, 2});

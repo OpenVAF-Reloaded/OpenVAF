@@ -59,7 +59,7 @@ const ANALOG_OPERATORS_SYSFUN: [&str; 1] = ["$limit"];
 const ANALYSIS_FUNS: [&str; 6] =
     ["analysis", "ac_stim", "noise_table", "noise_table_log", "white_noise", "flicker_noise"];
 
-const BUILTINS: [&str; 27] = [
+const BUILTINS: [&str; 29] = [
     "abs",
     "acos",
     "acosh",
@@ -72,12 +72,14 @@ const BUILTINS: [&str; 27] = [
     "cos",
     "cosh",
     "exp",
+    "expm1",
     "floor",
     "flow",
     "potential",
     "hypot",
     "limexp",
     "ln",
+    "ln1p",
     "log",
     "max",
     "min",
@@ -91,7 +93,7 @@ const BUILTINS: [&str; 27] = [
 
 const PARAM_SYSFUNS: [&str; 6] = ["mfactor", "xposition", "yposition", "angle", "hflip", "vflip"];
 
-const SYSFUNS: [&str; 81] = [
+const SYSFUNS: [&str; 83] = [
     "$display",
     "$strobe",
     "$write",
@@ -140,8 +142,10 @@ const SYSFUNS: [&str; 81] = [
     "$rdist_t",
     "$clog2",
     "$ln",
+    "$ln1p",
     "$log10",
     "$exp",
+    "$expm1",
     "$sqrt",
     "$pow",
     "$floor",

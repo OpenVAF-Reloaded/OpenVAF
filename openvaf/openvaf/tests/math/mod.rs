@@ -142,6 +142,80 @@ endmodule
     Ok(())
 }
 
+// expm1(x) = exp(x) - 1 and ln1p(x) = ln(1 + x) (VAMS-2023) and their derivatives exp(x) and
+// 1 / (1 + x), of an argument known only when the module is evaluated and of constants (the
+// compiler works the value out). At x = 1e-10 both keep full precision, where exp(x) - 1 and
+// ln(1 + x) are off in the 8th digit.
+pub fn expm1_ln1p() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module expm1_test(a, b);
+    inout a, b;
+    electrical a, b;
+    analog I(a, b) <+ expm1(V(a, b)) + 10.0 * $expm1(-V(a, b));
+endmodule
+
+module ln1p_test(a, b);
+    inout a, b;
+    electrical a, b;
+    analog I(a, b) <+ ln1p(V(a, b)) + 10.0 * $ln1p(0.5 * V(a, b));
+endmodule
+
+module const_test(a, b);
+    inout a, b;
+    electrical a, b;
+    analog I(a, b) <+ (expm1(1e-10) + 10.0 * ln1p(1e-10)) * 1e10 * V(a, b);
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_expm1_ln1p_test.va");
+    std::fs::write(&root_file, SRC)?;
+    let expm1 = |v: f64| (v, v.exp_m1() + 10.0 * (-v).exp_m1(), v.exp() - 10.0 * (-v).exp());
+    let ln1p = |v: f64| {
+        let current = v.ln_1p() + 10.0 * (0.5 * v).ln_1p();
+        (v, current, 1.0 / (1.0 + v) + 10.0 * 0.5 / (1.0 + 0.5 * v))
+    };
+    let g = (1e-10f64.exp_m1() + 10.0 * 1e-10f64.ln_1p()) * 1e10;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 3);
+        // (voltage, current, its derivative by the voltage)
+        let points = [
+            [expm1(-0.5), expm1(1e-10), expm1(2.0)],
+            [ln1p(-0.5), ln1p(1e-10), ln1p(2.0)],
+            [(-0.5, -0.5 * g, g), (1e-10, 1e-10 * g, g), (2.0, 2.0 * g, g)],
+        ];
+        for (desc, points) in libs.iter().zip(points) {
+            let model = desc.new_model();
+            model.process_params()?;
+            let mut instance = model.new_instance();
+            let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+            for (v, current, conductance) in points {
+                sim.clear();
+                sim.set_voltage("a", v);
+                sim.set_voltage("b", 0.0);
+                let ret = instance.eval(&model, &mut sim, EvalFlags::empty());
+                assert!(ret.is_empty(), "compact = {compact}, V = {v}: eval returned {ret:?}");
+                instance.load_dae(&model, &mut sim);
+                let (i, g) = (sim.read_residual("a").0, sim.read_jacobian("a", "a").0);
+                assert!(
+                    (i - current).abs() <= 1e-14 * current.abs(),
+                    "compact = {compact}, V = {v}: I = {i}, expected {current}"
+                );
+                assert!(
+                    (g - conductance).abs() <= 1e-14 * conductance.abs(),
+                    "compact = {compact}, V = {v}: g = {g}, expected {conductance}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 // The derivatives of atan2(y, x): x / (x^2 + y^2) by y and -y / (x^2 + y^2) by x.
 pub fn atan2_derivative() -> Result<()> {
     if stdx::IS_CI && cfg!(windows) {

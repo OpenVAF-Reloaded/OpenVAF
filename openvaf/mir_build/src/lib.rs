@@ -11,6 +11,8 @@ use typed_index_collections::TiVec;
 use crate::ssa::SSABuilder;
 
 mod ssa;
+#[cfg(test)]
+mod tests;
 
 /// An opaque reference to a variable.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -129,7 +131,13 @@ impl<'short, 'long> InstInserterBase<'short> for FuncInstBuilder<'short, 'long> 
         self.builder.ensure_inserted_block();
 
         self.builder.func.layout.append_inst_to_bb(inst, self.block);
-        self.builder.func.srclocs.push(self.builder.srcloc);
+        // At the number of the instruction, not at the end of the list: the SSA
+        // construction inserts phis, which have no source location and no entry.
+        let srclocs = &mut self.builder.func.srclocs;
+        if srclocs.len() <= usize::from(inst) {
+            srclocs.resize(usize::from(inst) + 1, mir::SourceLoc::default());
+        }
+        srclocs[inst] = self.builder.srcloc;
 
         match self.builder.func.dfg.insts[inst] {
             InstructionData::Branch { then_dst, else_dst, .. } => {

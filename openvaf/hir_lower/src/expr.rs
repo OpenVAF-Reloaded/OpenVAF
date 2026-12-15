@@ -1269,7 +1269,8 @@ impl BodyLoweringCtx<'_, '_, '_> {
     fn lower_integral(&mut self, kind: IdtKind, args: &[ExprId]) -> Value {
         let (equation, val) = self.ctx.implicit_equation(ImplicitEquationKind::Idt(kind));
 
-        let mut enable_integral = self.ctx.use_param(ParamKind::EnableIntegration);
+        let integrating = self.ctx.use_param(ParamKind::EnableIntegration);
+        let mut enable_integral = integrating;
         if kind.has_assert() {
             enable_integral = self.lower_select_with(
                 enable_integral,
@@ -1313,7 +1314,22 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 }
             } else {
                 let ic = if kind.has_ic() { ctx.lower_expr(args[1]) } else { F_ZERO };
-                [ctx.ctx.ins().fsub(val, ic), F_ZERO]
+                // While the analysis does not integrate, the unknown is the initial
+                // condition, and it is what the module stores as the integral: a simulator
+                // that takes the integral at the start of a transient from this evaluation
+                // then starts from the initial condition. A reset during the integration
+                // and the circular integrator store what they stored before.
+                let stored = if kind.has_modulus() {
+                    F_ZERO
+                } else if kind.has_assert() {
+                    let [stored] = ctx.lower_multi_select(integrating, |_, integrating| {
+                        [if integrating { F_ZERO } else { val }]
+                    });
+                    stored
+                } else {
+                    val
+                };
+                [ctx.ctx.ins().fsub(val, ic), stored]
             }
         });
 

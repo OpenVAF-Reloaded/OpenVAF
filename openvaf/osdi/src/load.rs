@@ -114,7 +114,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                             freq_exp,
                             UNNAMED,
                         );
-                        let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                        let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                         llvm_sys::core::LLVMSetFastMathFlags(
                             NonNull::from(pwr).as_ptr(),
                             fast_math_flags,
@@ -133,7 +133,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     NonNull::from(fac).as_ptr(),
                     UNNAMED,
                 );
-                let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                 llvm_sys::core::LLVMSetFastMathFlags(NonNull::from(pwr).as_ptr(), fast_math_flags);
                 pwr = &*LLVMBuildFMul(
                     llbuilder,
@@ -210,7 +210,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                     NonNull::from(fac).as_ptr(),
                     UNNAMED,
                 );
-                let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                 llvm_sys::core::LLVMSetFastMathFlags(NonNull::from(pwr).as_ptr(), fast_math_flags);
                 pwr = &*LLVMBuildFMul(
                     llbuilder,
@@ -380,14 +380,14 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                         NonNull::from(voltage).as_ptr(),
                         UNNAMED,
                     );
-                    let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                    let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                     llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
 
                     res = match res {
                         Some(old) => {
                             let val =
                                 LLVMBuildFAdd(NonNull::from(llbuilder).as_ptr(), old, val, UNNAMED);
-                            let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                            let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                             llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
 
                             Some(val)
@@ -405,7 +405,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                             NonNull::from(contrib).as_ptr(),
                             UNNAMED,
                         );
-                        let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                        let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                         llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
                         res = Some(val);
                     }
@@ -426,7 +426,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                             NonNull::from(alpha).as_ptr(),
                             UNNAMED,
                         );
-                        let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                        let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                         llvm_sys::core::LLVMSetFastMathFlags(res, fast_math_flags);
                     }
                     inst_data.store_contrib(cx, node, inst, dst, &*res, llbuilder, false);
@@ -543,7 +543,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                                 alpha,
                                 UNNAMED,
                             );
-                            let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                            let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                             llvm_sys::core::LLVMSetFastMathFlags(
                                 NonNull::from(val).as_ptr(),
                                 fast_math_flags,
@@ -557,7 +557,7 @@ impl<'ll> OsdiCompilationUnit<'_, '_, 'll> {
                                     NonNull::from(val).as_ptr(),
                                     UNNAMED,
                                 );
-                                let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                                let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                                 llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
 
                                 &*val

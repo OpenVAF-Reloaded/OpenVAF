@@ -993,7 +993,7 @@ impl<'ll> Builder<'_, '_, 'll> {
             match fast_math_mode {
                 FastMathMode::Full => {
                     // Use all fast-math flags
-                    let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                    let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                     unsafe {
                         llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
                     }

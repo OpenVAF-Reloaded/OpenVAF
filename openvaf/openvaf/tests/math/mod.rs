@@ -1,5 +1,6 @@
-//! The math functions: the value of a function and its derivative, as the module loads them
-//! into the residual and the Jacobian of the mock simulator, compared with the formula.
+//! The math functions and operators: the value of a function and its derivative, as the
+//! module loads them into the residual and the Jacobian of the mock simulator, compared with
+//! the formula.
 
 use camino::Utf8PathBuf;
 use mini_harness::Result;
@@ -171,6 +172,48 @@ endmodule
                 "compact = {compact}, V = {v}: g = {g}, expected {conductance}"
             );
         }
+    }
+    Ok(())
+}
+
+// ~ is the bitwise negation: ~5 is -6, ~0 is -1 (Verilog-AMS 2023, 4.2.9).
+pub fn bitwise_negation() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module bitnot_test(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter integer k = 5;
+    integer n, m;
+    analog begin
+        n = ~k;
+        m = ~5 & 15;
+        I(a, b) <+ (n + 100.0 * m + 10000.0 * (~0)) * V(a, b);
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_bitwise_negation_test.va");
+    std::fs::write(&root_file, SRC)?;
+    // with and without -s
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        let model = desc.new_model();
+        model.process_params()?;
+        let mut instance = model.new_instance();
+        let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+        sim.set_voltage("a", 1.0);
+        sim.set_voltage("b", 0.0);
+        instance.eval(&model, &mut sim, EvalFlags::empty());
+        instance.load_dae(&model, &mut sim);
+        // ~5 = -6, ~5 & 15 = 10, ~0 = -1
+        let g = -6.0 + 100.0 * 10.0 - 10000.0;
+        assert_eq!(sim.read_residual("a").0, g, "compact = {compact}");
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::mem::{align_of, swap};
 use std::panic::catch_unwind;
 use std::process::exit;
+use std::sync::Mutex;
 use std::{ptr, slice};
 
 use anyhow::{bail, Result};
@@ -16,9 +17,9 @@ use stdx::format_to;
 use stdx::iter::zip;
 
 #[allow(warnings)]
-mod osdi_0_4;
+mod osdi_0_5;
 
-pub use osdi_0_4::*;
+pub use osdi_0_5::*;
 
 impl OsdiDescriptor {
     pub fn nodes(&self) -> &[OsdiNode] {
@@ -31,6 +32,12 @@ impl OsdiDescriptor {
         // # SAFETY: OsdiDescriptor can only be constructed from FFI and is assumed to contain
         // valid data
         unsafe { slice::from_raw_parts(self.param_opvar, self.num_params as usize) }
+    }
+
+    /// The id of the parameter `name`, as `access` takes it
+    pub fn param_id(&self, name: &str) -> u32 {
+        let pos = self.params().iter().position(|param| unsafe { osdi_str(*param.name) } == name);
+        pos.unwrap_or_else(|| panic!("no parameter '{name}'")) as u32
     }
 
     pub fn collapsible(&self) -> &[OsdiNodePair] {
@@ -46,6 +53,14 @@ impl OsdiDescriptor {
     pub fn matrix_entries(&self) -> &[OsdiJacobianEntry] {
         // SAFETY: self.data is a valid allocation and the descriptor is assumed valid
         unsafe { slice::from_raw_parts(self.jacobian_entries, self.num_jacobian_entries as usize) }
+    }
+
+    pub fn transitions(&self) -> &[OsdiTransition] {
+        if self.transition_count == 0 {
+            return &[];
+        }
+        // SAFETY: the descriptor is assumed valid
+        unsafe { slice::from_raw_parts(self.transitions, self.transition_count as usize) }
     }
 
     pub fn check_init_result(&self, res: OsdiInitInfo) -> Result<()> {
@@ -157,7 +172,8 @@ impl OsdiModel {
             vals_str: ptr::null_mut(),
         };
 
-        let mut res = OsdiInitInfo { flags: 0, num_errors: 0, errors: ptr::null_mut() };
+        let mut res =
+            OsdiInitInfo { flags: 0, num_errors: 0, errors: ptr::null_mut(), entity_seed: 0 };
         self.descriptor.setup_model(
             b"foo\0".as_ptr() as *mut c_void,
             self.data,
@@ -176,10 +192,20 @@ impl OsdiModel {
         unsafe { ptr.write(val) };
     }
 
+    pub fn set_str_param(&self, param: u32, val: &'static CStr) {
+        let ptr = self.descriptor.access(ptr::null_mut(), self.data, param, ACCESS_FLAG_SET);
+        let ptr = ptr as *mut *const c_char;
+        if ptr.is_null() {
+            unreachable!("invalid parameter access")
+        }
+        unsafe { ptr.write(val.as_ptr()) };
+    }
+
     pub fn new_instance(&self) -> OsdiInstance {
         OsdiInstance {
             descriptor: self.descriptor,
             data: alloc(self.descriptor.instance_size as usize),
+            entity_seed: 0,
         }
     }
 }
@@ -187,6 +213,8 @@ impl OsdiModel {
 pub struct OsdiInstance {
     pub descriptor: &'static OsdiDescriptor,
     pub data: *mut c_void,
+    /// Passed to `setup_instance()` (seeds the random number generators)
+    pub entity_seed: u32,
 }
 
 impl Drop for OsdiInstance {
@@ -295,7 +323,12 @@ impl OsdiInstance {
             vals_str: ptr::null_mut(),
         };
 
-        let mut res = OsdiInitInfo { flags: 0, num_errors: 0, errors: ptr::null_mut() };
+        let mut res = OsdiInitInfo {
+            flags: INIT_HIDDEN_STATE,
+            num_errors: 0,
+            errors: ptr::null_mut(),
+            entity_seed: self.entity_seed,
+        };
         self.descriptor.setup_instance(
             b"foo\0".as_ptr() as *mut c_void,
             self.data,
@@ -328,7 +361,7 @@ pub unsafe fn load_osdi_lib(path: &Utf8Path) -> Result<&'static [OsdiDescriptor]
     let major_version: &u32 = *lib.get(b"OSDI_VERSION_MAJOR\0")?;
     let minor_version: &u32 = *lib.get(b"OSDI_VERSION_MINOR\0")?;
 
-    if *major_version != 0 || *minor_version != 4 {
+    if *major_version != 0 || *minor_version != 5 {
         bail!("invalid version v{major_version}.{minor_version}",);
     }
 
@@ -357,6 +390,55 @@ pub unsafe fn load_osdi_lib(path: &Utf8Path) -> Result<&'static [OsdiDescriptor]
         }
     }
     Ok(descriptors)
+}
+
+/// Natures, disciplines and attributes tables of an OSDI library
+pub struct NdaTables {
+    pub natures: &'static [OsdiNature],
+    pub disciplines: &'static [OsdiDiscipline],
+    pub attributes: &'static [OsdiAttribute],
+}
+
+/// Loads the natures, disciplines and attributes tables (empty if not exported)
+///
+/// # Safety
+/// `path` must be an OSDI 0.5 library compiled by OpenVAF
+pub unsafe fn load_nda_tables(path: &Utf8Path) -> Result<NdaTables> {
+    let lib = Box::leak(Box::new(Library::new(path.as_str())?));
+    unsafe fn table<T>(lib: &Library, name: &[u8], len: &[u8]) -> &'static [T] {
+        match (lib.get::<*const T>(name), lib.get::<*const u32>(len)) {
+            (Ok(ptr), Ok(len)) => slice::from_raw_parts(*ptr, **len as usize),
+            _ => &[],
+        }
+    }
+    Ok(NdaTables {
+        natures: table(lib, b"OSDI_NATURES\0", b"OSDI_NATURES_LEN\0"),
+        disciplines: table(lib, b"OSDI_DISCIPLINES\0", b"OSDI_DISCIPLINES_LEN\0"),
+        attributes: table(lib, b"OSDI_ATTRIBUTES\0", b"OSDI_ATTRIBUTES_LEN\0"),
+    })
+}
+
+/// A message that a module passed to `osdi_log`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogMessage {
+    /// What the handle of the logging function points to (the mock simulator passes a name)
+    pub handle: String,
+    /// `LOG_LVL_*`, with `LOG_FMT_ERR` if the module could not format the message
+    pub lvl: u32,
+    pub msg: String,
+}
+
+/// The messages of all threads since [`record_log`], `None` while nothing is recorded
+static LOG: Mutex<Option<Vec<LogMessage>>> = Mutex::new(None);
+
+/// Starts to record the messages that modules pass to `osdi_log`
+pub fn record_log() {
+    *LOG.lock().unwrap() = Some(Vec::new());
+}
+
+/// Returns the messages recorded since [`record_log`] and stops recording
+pub fn take_log() -> Vec<LogMessage> {
+    LOG.lock().unwrap().take().unwrap_or_default()
 }
 
 unsafe extern "C" fn osdi_log(handle: *mut c_void, msg: *const c_char, lvl: u32) {
@@ -396,6 +478,9 @@ unsafe fn osdi_log_impl(handle: *mut c_void, msg: *const c_char, lvl: u32) {
     let instance = handle as *const c_char;
     let instance = CStr::from_ptr(instance).to_str().expect("all OSDI strings must be valid utf-8");
     let msg = CStr::from_ptr(msg).to_str().expect("all OSDI strings must be valid utf-8");
+    if let Some(log) = LOG.lock().unwrap().as_mut() {
+        log.push(LogMessage { handle: instance.to_owned(), lvl, msg: msg.to_owned() });
+    }
 
     if (lvl & LOG_FMT_ERR) == 0 {
         match lvl & LOG_LVL_MASK {
@@ -500,6 +585,8 @@ bitflags! {
         const JACOBIAN_ENTRY_REACT = JACOBIAN_ENTRY_REACT;
         const JACOBIAN_ENTRY_RESIST_CONST = JACOBIAN_ENTRY_RESIST_CONST;
         const JACOBIAN_ENTRY_REACT_CONST = JACOBIAN_ENTRY_REACT_CONST;
+        const JACOBIAN_ENTRY_RESIST_WEAK_CONST = JACOBIAN_ENTRY_RESIST_WEAK_CONST;
+        const JACOBIAN_ENTRY_REACT_WEAK_CONST = JACOBIAN_ENTRY_REACT_WEAK_CONST;
     }
 }
 
@@ -535,6 +622,8 @@ bitflags! {
         const ANALYSIS_IC = ANALYSIS_IC;
         const ANALYSIS_STATIC = ANALYSIS_STATIC;
         const ANALYSIS_NODESET = ANALYSIS_NODESET;
+        const INITIAL_STEP = INITIAL_STEP;
+        const FINAL_STEP = FINAL_STEP;
     }
 }
 

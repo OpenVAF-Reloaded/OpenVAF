@@ -3,27 +3,27 @@ use std::ptr::NonNull;
 
 use hir::CompilationDB;
 use hir_lower::fmt::{DisplayKind, FmtArg, FmtArgKind};
-use hir_lower::{CallBackKind, HirInterner, RetFlag};
+use hir_lower::{CallBackKind, HiddenStateKey, HirInterner, RetFlag};
 use lasso::Rodeo;
 use llvm_sys::core::{
-    LLVMAddIncoming, LLVMAppendBasicBlockInContext, LLVMBuildAdd, LLVMBuildArrayMalloc,
-    LLVMBuildBr, LLVMBuildCall2, LLVMBuildCondBr, LLVMBuildFMul, LLVMBuildFree, LLVMBuildICmp,
-    LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi, LLVMBuildZExt, LLVMGetFirstFunction,
-    LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration, LLVMPositionBuilderAtEnd, LLVMSetLinkage,
-    LLVMSetUnnamedAddress,
+    LLVMAddIncoming, LLVMAppendBasicBlockInContext, LLVMBuildAdd, LLVMBuildAlloca,
+    LLVMBuildArrayMalloc, LLVMBuildBr, LLVMBuildCall2, LLVMBuildCondBr, LLVMBuildFMul,
+    LLVMBuildFree, LLVMBuildICmp, LLVMBuildInBoundsGEP2, LLVMBuildLoad2, LLVMBuildPhi,
+    LLVMBuildZExt, LLVMGetFirstFunction, LLVMGetNextFunction, LLVMGetParam, LLVMIsDeclaration,
+    LLVMPositionBuilderAtEnd, LLVMSetLinkage, LLVMSetUnnamedAddress,
 };
 use llvm_sys::{LLVMIntPredicate, LLVMLinkage, LLVMUnnamedAddr, LLVMValue};
 use mir::{FuncRef, Function};
 use mir_llvm::{BuiltCallbackFun, CallbackFun, CodegenCx, LLVMBackend, ModuleLlvm, UNNAMED};
-use sim_back::dae::DaeSystem;
+use sim_back::dae::{DaeSystem, MatrixEntryId};
 use sim_back::init::Initialization;
 use sim_back::node_collapse::NodeCollapse;
-use sim_back::{CompiledModule, ModuleInfo};
+use sim_back::{CompiledModule, JacobianConstness, ModuleInfo};
 use typed_index_collections::TiVec;
 use typed_indexmap::TiSet;
 
 use crate::inst_data::OsdiInstanceData;
-use crate::metadata::osdi_0_4::{
+use crate::metadata::osdi_0_5::{
     stdlib_bitcode, OsdiTys, LOG_FMT_ERR, LOG_LVL_DEBUG, LOG_LVL_DISPLAY, LOG_LVL_ERR,
     LOG_LVL_FATAL, LOG_LVL_INFO, LOG_LVL_WARN,
 };
@@ -132,6 +132,8 @@ impl<'a, 'b, 'll> OsdiCompilationUnit<'a, 'b, 'll> {
 pub struct OsdiModule<'a> {
     pub info: &'a ModuleInfo,
     pub dae_system: &'a DaeSystem,
+    /// Constness of the entries in `dae_system.jacobian`
+    pub jacobian_constness: &'a TiVec<MatrixEntryId, JacobianConstness>,
     pub eval: &'a Function,
     pub intern: &'a HirInterner,
     pub init: &'a Initialization,
@@ -139,6 +141,10 @@ pub struct OsdiModule<'a> {
     pub model_param_intern: &'a HirInterner,
     pub lim_table: &'a TiSet<OsdiLimId, OsdiLimFunction>,
     pub node_collapse: &'a NodeCollapse,
+    /// Values carried from one evaluation to the next
+    pub hidden_state: &'a [HiddenStateKey],
+    /// Compiled as a compact model (without full Verilog-A semantics, `-s`)
+    pub compact: bool,
     pub sym: String,
 }
 
@@ -152,24 +158,31 @@ impl<'a> OsdiModule<'a> {
         let CompiledModule {
             info,
             dae_system,
+            jacobian_constness,
             eval,
             intern,
             init,
             model_param_setup,
             model_param_intern,
             node_collapse,
+            hidden_state,
+            compact,
+            ..
         } = module;
         OsdiModule {
             sym,
             lim_table,
             info,
             dae_system,
+            jacobian_constness,
             eval,
             intern,
             init,
             model_param_setup,
             model_param_intern,
             node_collapse,
+            hidden_state,
+            compact: *compact,
         }
     }
 }
@@ -247,13 +260,38 @@ pub fn general_callbacks<'ll>(
                 | CallBackKind::CollapseHint(_, _)
                 | CallBackKind::BuiltinLimit { .. }
                 | CallBackKind::StoreLimit(_)
-                | CallBackKind::LimDiscontinuity
+                | CallBackKind::Discontinuity { .. }
                 | CallBackKind::Analysis
                 | CallBackKind::NoiseTable(_)
                 | CallBackKind::WhiteNoise { .. }
                 | CallBackKind::FlickerNoise { .. }
                 | CallBackKind::TimeDerivative => return None,
 
+                CallBackKind::RandomNext { gen, .. } | CallBackKind::RandomValue { gen, .. } => {
+                    // the state is an integer, the arguments and the value are real or
+                    // integer (RandomGen::is_real), next returns the state
+                    let sig = call.signature();
+                    let name = sig.name;
+                    let fun = builder
+                        .cx
+                        .get_func_by_name(&name)
+                        .unwrap_or_else(|| panic!("stdlib function {name} is missing"));
+                    let ty_int = builder.cx.ty_int();
+                    let ty_val = if gen.is_real() { builder.cx.ty_double() } else { ty_int };
+                    let mut params = vec![ty_val; sig.params as usize];
+                    params[0] = ty_int;
+                    let ret = match call {
+                        CallBackKind::RandomValue { .. } => ty_val,
+                        _ => ty_int,
+                    };
+                    let fun_ty = builder.cx.ty_func(&params, ret);
+                    CallbackFun::Prebuilt(BuiltCallbackFun {
+                        fun_ty,
+                        fun,
+                        state: Box::new([]),
+                        num_state: 0,
+                    })
+                }
                 CallBackKind::Print { kind, arg_tys } => {
                     let (fun, fun_ty) = print_callback(builder.cx, *kind, arg_tys);
                     CallbackFun::Prebuilt(BuiltCallbackFun {
@@ -330,6 +368,10 @@ fn print_module_ir(cx: &CodegenCx, message: &str) {
     }
 }*/
 
+/// Size of the buffer fmt_binary writes into: bits of the converted integer (cx.ty_int()) + 1
+/// for the terminating NUL. Keep in sync with FMT_BINARY_BUF_LEN in osdi/stdlib.c.
+const FMT_BINARY_BUF_LEN: u32 = i32::BITS + 1;
+
 fn print_callback<'ll>(
     cx: &CodegenCx<'_, 'll>,
     kind: hir_lower::fmt::DisplayKind,
@@ -356,6 +398,11 @@ fn print_callback<'ll>(
             UNNAMED,
         );
         let write_bb = LLVMAppendBasicBlockInContext(
+            NonNull::from(cx.llcx).as_ptr(),
+            NonNull::from(fun).as_ptr(),
+            UNNAMED,
+        );
+        let free_bb = LLVMAppendBasicBlockInContext(
             NonNull::from(cx.llcx).as_ptr(),
             NonNull::from(fun).as_ptr(),
             UNNAMED,
@@ -390,23 +437,30 @@ fn print_callback<'ll>(
             cx.get_func_by_name("fmt_char_idx").expect("fmt_char_idx missing from stdlib");
         let fmt_char_idx_ty = cx.ty_func(&[cx.ty_double()], cx.ty_int());
         let fmt_binary = cx.get_func_by_name("fmt_binary").expect("fmt_binary missing from stdlib");
-        let fmt_binary_ty = cx.ty_func(&[cx.ty_int()], cx.ty_ptr());
-        let mut free = Vec::new();
+        let fmt_binary_ty = cx.ty_func(&[cx.ty_int(), cx.ty_ptr()], cx.ty_ptr());
+        let fmt_binary_buf_ty = cx.ty_array(cx.ty_char(), FMT_BINARY_BUF_LEN);
 
         for (i, arg) in arg_tys.iter().enumerate() {
             let val = LLVMGetParam(NonNull::from(fun).as_ptr(), i as u32 + 2);
             match arg.kind {
                 FmtArgKind::Binary => {
-                    let mut val_array = [val];
+                    // the builder is in the entry block, fmt_binary writes into this buffer
+                    let buf = LLVMBuildAlloca(
+                        llbuilder,
+                        NonNull::from(fmt_binary_buf_ty).as_ptr(),
+                        UNNAMED,
+                    );
+                    let mut fmt_args = [val, buf];
                     let formatted_str = LLVMBuildCall2(
                         llbuilder,
                         NonNull::from(fmt_binary_ty).as_ptr(),
                         NonNull::from(fmt_binary).as_ptr(),
-                        val_array.as_mut_ptr(),
-                        1,
+                        fmt_args.as_mut_ptr(),
+                        2,
                         UNNAMED,
                     );
-                    free.push(formatted_str);
+                    // the text of the number is the argument of the %s that stands for %b
+                    args.push(&*formatted_str);
                 }
                 FmtArgKind::EngineerReal => {
                     let mut val_array = [val];
@@ -442,6 +496,20 @@ fn print_callback<'ll>(
                         NonNull::from(char_table).as_ptr(),
                         idx_array.as_mut_ptr() as *mut *mut _,
                         2,
+                        UNNAMED,
+                    );
+                    // %c takes the character itself, promoted to int as C passes a
+                    // char to a variadic function, not its address in FMT_CHARS
+                    let scale_char = LLVMBuildLoad2(
+                        llbuilder,
+                        NonNull::from(cx.ty_char()).as_ptr(),
+                        scale_char,
+                        UNNAMED,
+                    );
+                    let scale_char = LLVMBuildZExt(
+                        llbuilder,
+                        scale_char,
+                        NonNull::from(cx.ty_int()).as_ptr(),
                         UNNAMED,
                     );
                     args.push(&*scale_char);
@@ -520,10 +588,13 @@ fn print_callback<'ll>(
             NonNull::from(cx.const_int(0)).as_ptr(),
             UNNAMED,
         );
-        for alloc in free.iter() {
-            LLVMBuildFree(llbuilder, *alloc);
-        }
-        LLVMBuildCondBr(llbuilder, is_err, err_bb, exit_bb);
+        LLVMBuildCondBr(llbuilder, is_err, free_bb, exit_bb);
+
+        // Writing failed: the format string is logged instead of the message (with LOG_FMT_ERR,
+        // the simulator does not free it), so the message buffer must be freed here
+        LLVMPositionBuilderAtEnd(llbuilder, free_bb);
+        LLVMBuildFree(llbuilder, ptr);
+        LLVMBuildBr(llbuilder, err_bb);
 
         // Print IR after building the write block
         //print_module_ir(cx, "After building the write block");

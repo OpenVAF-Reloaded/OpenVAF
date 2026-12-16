@@ -175,3 +175,10 @@ The descriptor structure is backward-compatible with OSDI 0.3 when cast appropri
 - Rust edition: 2021, minimum version varies by crate
 - Release builds use `lto = "off"` and `incremental = true` for faster iteration
 - Optimized profile (`opt`) available with full LTO for production builds
+
+## Pull request review
+- Read the PR message. If it is not clear what PR does, ask. 
+- See if PR affects only the feature is it fixing (adding). 
+- See if it affects existing functionality. 
+- Report things that are not ok (have been overseen by the contributor). 
+- Check if equivalent functionality is already present. 

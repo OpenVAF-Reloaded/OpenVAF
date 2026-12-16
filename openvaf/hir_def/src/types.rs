@@ -26,8 +26,9 @@ impl_display! {
         Bool => "integer";
         Void => "void";
         String => "string";
-        EmptyArray => "_[0:0]";
-        Array{ty,len} => "{}[0:{}]",ty,len;
+        EmptyArray => "_[]";
+        Array{ty,len: 0} => "{}[]",ty;
+        Array{ty,len} => "{}[0:{}]",ty,len - 1;
     }
 }
 
@@ -82,11 +83,12 @@ impl Type {
             ) => Some(Type::EmptyArray),
 
             _ if self == other => Some(self.clone()),
-            _ if self.dim() == other.dim() => {
+            // Arrays of the same dimensions: the union of their element types. Two values
+            // that are not arrays have no union unless one of the cases above applies.
+            _ if !self.dim().is_empty() && self.dim() == other.dim() => {
                 let base_type1 = self.base_type();
-                let base_type2 = self.base_type();
+                let base_type2 = other.base_type();
                 let ty = base_type1.union(base_type2)?;
-                debug_assert_ne!(self.dim(), &[]);
                 Some(ty.to_dim(&self.dim()))
             }
             _ => None,
@@ -95,7 +97,7 @@ impl Type {
 
     pub fn base_type(&self) -> &Type {
         let mut curr = self;
-        while let Type::Array { ty, .. } = self {
+        while let Type::Array { ty, .. } = curr {
             curr = ty
         }
         curr

@@ -1,0 +1,70 @@
+error: type mismatch: expected real but found string
+   --> /array_union.va:10:19
+   |
+10 |         x = {1.0, "a"};
+   |              ---  ^^^ expected real
+   |              |     
+   |              expected because this is real
+   |
+   = help: all array elements must have the same type
+
+error: type mismatch: expected real value but found real[0:1] value
+   --> /array_union.va:10:13
+   |
+10 |         x = {1.0, "a"};
+   |             ^^^^^^^^^^ expected real value
+
+error: type mismatch: expected string but found real
+   --> /array_union.va:11:19
+   |
+11 |         x = {"a", 1.0};
+   |              ---  ^^^ expected string
+   |              |     
+   |              expected because this is string
+   |
+   = help: all array elements must have the same type
+
+error: type mismatch: expected real value but found string[0:1] value
+   --> /array_union.va:11:13
+   |
+11 |         x = {"a", 1.0};
+   |             ^^^^^^^^^^ expected real value
+
+error: type mismatch: expected real[0:1] but found string[0:1]
+   --> /array_union.va:12:26
+   |
+12 |         x = {{1.0, 2.0}, {"a", "b"}};
+   |              ----------  ^^^^^^^^^^ expected real[0:1]
+   |              |            
+   |              expected because this is real[0:1]
+   |
+   = help: all array elements must have the same type
+
+error: type mismatch: expected real value but found real[0:1][0:1] value
+   --> /array_union.va:12:13
+   |
+12 |         x = {{1.0, 2.0}, {"a", "b"}};
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^ expected real value
+
+error: type mismatch: expected real value but found real[0:1][0:1] value
+   --> /array_union.va:15:13
+   |
+15 |         x = {{1, 2}, {3.5, 4.5}};
+   |             ^^^^^^^^^^^^^^^^^^^^ expected real value
+
+error: type mismatch: expected real value but found real[0:1][0:1] value
+   --> /array_union.va:16:13
+   |
+16 |         x = {{1.5, 2.5}, {3, 4}};
+   |             ^^^^^^^^^^^^^^^^^^^^ expected real value
+
+error: type mismatch: expected real but found string
+   --> /array_union.va:17:46
+   |
+17 |         I(a, b) <+ laplace_nd(V(a, b), {1.0, "a"}, {1.0, 1.0});
+   |                                         ---  ^^^ expected real
+   |                                         |     
+   |                                         expected because this is real
+   |
+   = help: all array elements must have the same type
+

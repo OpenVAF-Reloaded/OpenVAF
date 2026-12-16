@@ -1,0 +1,18 @@
+// An underscore may separate the digits of a number (Verilog-AMS 2023, A.8.7):
+//   unsigned_number ::= decimal_digit { _ | decimal_digit }
+module test;
+    integer n;
+    real x;
+    analog begin
+        n = 1_000;
+        n = 1__0;
+        n = 2_147_483_647;
+        x = 4_294_967_296;
+        x = 1_0.5;
+        x = 1.0_1;
+        x = 1.5e1_0;
+        x = 236.123_763_e-12;
+        x = 1_0k;
+        x = 2_0.5m;
+    end
+endmodule

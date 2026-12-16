@@ -8,25 +8,25 @@ function %_init(v17, v18, v25, v28, v30, v44, v37, v33, v39, v53) {
 
                                 block20:
 @0003                               v16 = fgt v17, v18
-@0052                               v32 = fdiv v7, v33
-@0053                               v34 = pow v14, v32
-@0054                               v35 = fsub v6, v34
-@0058                               v36 = fmul v37, v35
+@0051                               v32 = fdiv v7, v33
+@0052                               v34 = pow v14, v32
+@0053                               v35 = fsub v6, v34
+@0054                               v36 = fmul v37, v35
                                     v58 = optbarrier v36
-                                    v43 = fgt v44, v18
-@0098                               br v43, block13, block12
+@0093                               v43 = fgt v44, v18
+                                    br v43, block13, block12
 
                                 block12:
                                     call inst0()
-@00a8                               jmp block13
+                                    jmp block13
 
                                 block13:
                                     v45 = phi [v3, block12], [v6, block20]
-@00ac                               br v16, block16, block15
+                                    br v16, block16, block15
 
                                 block15:
                                     call inst1()
-@00cc                               jmp block16
+                                    jmp block16
 
                                 block16:
                                     v49 = optbarrier v45

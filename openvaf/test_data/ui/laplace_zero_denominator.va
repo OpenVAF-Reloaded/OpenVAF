@@ -1,0 +1,15 @@
+`include "disciplines.vams"
+module laplace_zero_denominator(in, out);
+    inout in, out;
+    electrical in, out;
+    analog begin
+        // valid: zeros at the top of the denominator do not count for its degree
+        V(out) <+ laplace_nd(V(in), '{1.0}, '{1.0, 1e-3, 0.0});
+        V(out) <+ laplace_zd(V(in), '{-1e4, 0.0}, '{0, 1e-3, 0});
+
+        // rejected: the denominator is zero
+        V(out) <+ laplace_nd(V(in), '{1.0}, '{0.0, 0});
+        V(out) <+ laplace_zd(V(in), '{-1e4, 0.0}, '{0});
+        V(out) <+ laplace_nd(V(in), '{1.0}, '{});
+    end
+endmodule

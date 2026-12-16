@@ -24,7 +24,7 @@ const ANALOG_OPERATORS: [&str; 16] = [
     "transition",
 ];
 
-const UNSUPPORTED: [&str; 50] = [
+const UNSUPPORTED: [&str; 27] = [
     "simprobe",
     "analog_node_alias",
     "analog_port_alias",
@@ -34,13 +34,6 @@ const UNSUPPORTED: [&str; 50] = [
     "zi_np",
     "zi_zd",
     "zi_zp",
-    "laplace_nd",
-    "laplace_np",
-    "laplace_zd",
-    "laplace_zp",
-    "last_crossing",
-    "slew",
-    "transition",
     "fclose",
     "fopen",
     "fdisplay",
@@ -59,22 +52,6 @@ const UNSUPPORTED: [&str; 50] = [
     "ferror",
     "feof",
     "fdebug",
-    "dist_chi_square",
-    "dist_exponential",
-    "dist_poisson",
-    "dist_uniform",
-    "dist_erlang",
-    "dist_normal",
-    "dist_t",
-    "random",
-    "arandom",
-    "rdist_chi_square",
-    "rdist_exponential",
-    "rdist_poisson",
-    "rdist_uniform",
-    "rdist_erlang",
-    "rdist_normal",
-    "rdist_t",
 ];
 
 const ANALOG_OPERATORS_SYSFUN: [&str; 1] = ["$limit"];
@@ -82,7 +59,7 @@ const ANALOG_OPERATORS_SYSFUN: [&str; 1] = ["$limit"];
 const ANALYSIS_FUNS: [&str; 6] =
     ["analysis", "ac_stim", "noise_table", "noise_table_log", "white_noise", "flicker_noise"];
 
-const BUILTINS: [&str; 27] = [
+const BUILTINS: [&str; 29] = [
     "abs",
     "acos",
     "acosh",
@@ -95,12 +72,14 @@ const BUILTINS: [&str; 27] = [
     "cos",
     "cosh",
     "exp",
+    "expm1",
     "floor",
     "flow",
     "potential",
     "hypot",
     "limexp",
     "ln",
+    "ln1p",
     "log",
     "max",
     "min",
@@ -114,7 +93,7 @@ const BUILTINS: [&str; 27] = [
 
 const PARAM_SYSFUNS: [&str; 6] = ["mfactor", "xposition", "yposition", "angle", "hflip", "vflip"];
 
-const SYSFUNS: [&str; 81] = [
+const SYSFUNS: [&str; 86] = [
     "$display",
     "$strobe",
     "$write",
@@ -163,8 +142,10 @@ const SYSFUNS: [&str; 81] = [
     "$rdist_t",
     "$clog2",
     "$ln",
+    "$ln1p",
     "$log10",
     "$exp",
+    "$expm1",
     "$sqrt",
     "$pow",
     "$floor",
@@ -183,6 +164,9 @@ const SYSFUNS: [&str; 81] = [
     "$asinh",
     "$acosh",
     "$atanh",
+    "$min",
+    "$max",
+    "$abs",
     "$temperature",
     "$vt",
     "$simparam",

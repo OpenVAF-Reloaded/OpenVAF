@@ -35,7 +35,14 @@ pub(super) fn nature(p: &mut Parser, m: Marker) {
     p.bump(T![nature]);
     name_r(p, TokenSet::new(&[T![;], T![:]]));
     if p.eat(T![:]) {
-        name_ref_r(p, TokenSet::unique(T![;]));
+        // parent: nature identifier or discipline.potential / discipline.flow
+        // (validated in syntax::validation)
+        if p.at_ts(paths::PATH_SEGMENT_TS) {
+            path(p);
+        } else {
+            let err = p.unexpected_token_msg(IDENT);
+            p.err_recover(err, TokenSet::unique(T![;]).union(NATURE_RECOVERY_SET));
+        }
     }
     p.eat(T![;]);
     while !p.at_ts(NATURE_RECOVERY_SET) {
@@ -79,6 +86,9 @@ pub(super) fn decl_name(p: &mut Parser) -> bool {
 
 pub(super) fn var_decl(p: &mut Parser, m: Marker) {
     ty(p);
+    if p.at(T!['[']) {
+        width_range(p);
+    }
     decl_list(p, T![;], var, MODULE_ITEM_OR_ATTR_RECOVERY);
     p.eat(T![;]);
     m.complete(p, VAR_DECL);
@@ -132,6 +142,17 @@ fn constraint(p: &mut Parser) {
         range_or_expr(p);
     }
     m.complete(p, CONSTRAINT);
+}
+
+/// Parses a `[msb:lsb]` bus-width clause, used by net/port declarations.
+pub(super) fn width_range(p: &mut Parser) {
+    let m = p.start();
+    p.bump(T!['[']);
+    expr(p);
+    p.expect(T![:]);
+    expr(p);
+    p.expect(T![']']);
+    m.complete(p, RANGE);
 }
 
 fn range_or_expr(p: &mut Parser) {

@@ -1,5 +1,3 @@
-use std::mem::size_of_val;
-
 use mir::{Const, Function, Opcode, Value, FALSE, F_ONE, F_ZERO, ONE, TRUE, ZERO};
 
 pub fn eval_binary(func: &mut Function, op: Opcode, lhs: Const, rhs: Const) -> Value {
@@ -11,8 +9,12 @@ pub fn eval_binary(func: &mut Function, op: Opcode, lhs: Const, rhs: Const) -> V
             Opcode::Idiv => func.dfg.iconst(lhs / rhs),
             Opcode::Irem => func.dfg.iconst(lhs % rhs),
 
-            Opcode::Ishl => func.dfg.iconst(lhs << rhs),
-            Opcode::Ishr => func.dfg.iconst(lhs >> rhs),
+            // Zeroes are shifted in. The amount is unsigned, a shift by 32 or more gives 0
+            // (a negative amount is a large one).
+            Opcode::Ishl => func.dfg.iconst(lhs.checked_shl(rhs as u32).unwrap_or(0)),
+            Opcode::Ishr => {
+                func.dfg.iconst((lhs as u32).checked_shr(rhs as u32).unwrap_or(0) as i32)
+            }
             Opcode::Ixor => func.dfg.iconst(lhs ^ rhs),
             Opcode::Iand => func.dfg.iconst(lhs & rhs),
             Opcode::Ior => func.dfg.iconst(lhs | rhs),
@@ -68,7 +70,9 @@ pub fn eval_unary(func: &mut Function, op: Opcode, val: Const) -> Option<Value> 
             match op {
                 Opcode::Sqrt => func.dfg.f64const(val.sqrt()),
                 Opcode::Exp => func.dfg.f64const(val.exp()),
+                Opcode::Expm1 => func.dfg.f64const(val.exp_m1()),
                 Opcode::Ln => func.dfg.f64const(val.ln()),
+                Opcode::Ln1p => func.dfg.f64const(val.ln_1p()),
                 Opcode::Log => func.dfg.f64const(val.log10()),
                 Opcode::Floor => func.dfg.f64const(val.floor()),
                 Opcode::Ceil => func.dfg.f64const(val.ceil()),
@@ -96,7 +100,9 @@ pub fn eval_unary(func: &mut Function, op: Opcode, val: Const) -> Option<Value> 
             Opcode::IFcast => func.dfg.f64const(val as f64),
             Opcode::IBcast => (val != 0).into(),
             Opcode::Clog2 => {
-                let val = 8 * size_of_val(&val) as i32 - val.leading_zeros() as i32;
+                // ceil(log2(x)) of x taken as unsigned, 0 for x = 0
+                let val = val as u32;
+                let val = if val == 0 { 0 } else { 32 - (val - 1).leading_zeros() as i32 };
                 func.dfg.iconst(val)
             }
             _ => unreachable!("invalid int operation {}", op),

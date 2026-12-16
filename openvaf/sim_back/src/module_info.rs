@@ -3,7 +3,7 @@ use std::hash::BuildHasherDefault;
 use ahash::AHashSet;
 use hir::diagnostics::{BaseDB, ConsoleSink, Diagnostic, FileId, Label, LabelStyle, Report};
 use hir::{
-    CompilationDB, CompilationUnit, DiagnosticSink, Module, ParamSysFun, Parameter,
+    BuiltIn, CompilationDB, CompilationUnit, DiagnosticSink, Module, ParamSysFun, Parameter,
     ResolvedAliasParameter, ScopeDef, Variable,
 };
 use indexmap::IndexMap;
@@ -198,6 +198,15 @@ impl ModuleInfo {
             }
         }
 
+        // Functions that pass the type check and that have no equations here. They are
+        // refused at this point because the lowering has no way to report them.
+        let no_equations = |function| {
+            matches!(function, BuiltIn::ac_stim | BuiltIn::noise_table | BuiltIn::noise_table_log)
+        };
+        for (function, span) in module.builtin_calls(db, no_equations) {
+            sink.add_diagnostic(&NoEquations { function, span }, cu.root_file(), db)
+        }
+
         ModuleInfo { module, params, op_vars, sys_fun_alias }
     }
 }
@@ -222,6 +231,32 @@ impl Diagnostic for IllegalAttr {
                 range: range.into(),
                 message: "expected a string literal".to_owned(),
             }])
+    }
+}
+
+struct NoEquations {
+    function: BuiltIn,
+    span: FileSpan,
+}
+
+impl Diagnostic for NoEquations {
+    fn build_report(&self, _root_file: FileId, _db: &dyn BaseDB) -> Report {
+        let why = match self.function {
+            BuiltIn::ac_stim => "OSDI has no small-signal stimulus that a module could set",
+            _ => "noise tables are not implemented",
+        };
+        Report::error()
+            .with_message(format!(
+                "function '{:?}' is currently not supported by OpenVAF",
+                self.function
+            ))
+            .with_labels(vec![Label {
+                style: LabelStyle::Primary,
+                file_id: self.span.file,
+                range: self.span.range.into(),
+                message: "unsupported function".to_owned(),
+            }])
+            .with_notes(vec![format!("help: {why}")])
     }
 }
 

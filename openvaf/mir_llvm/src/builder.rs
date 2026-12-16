@@ -793,15 +793,30 @@ impl<'ll> Builder<'_, '_, 'll> {
                 let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
                 llvm_sys::core::LLVMBuildSRem(self.llbuilder, lhs, rhs, UNNAMED)
             }
-            Opcode::Ishl => {
+            Opcode::Ishl | Opcode::Ishr => {
                 let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();
                 let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
-                llvm_sys::core::LLVMBuildShl(self.llbuilder, lhs, rhs, UNNAMED)
-            }
-            Opcode::Ishr => {
-                let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();
-                let rhs = NonNull::from(self.values[args[1]].get(self)).as_ptr();
-                llvm_sys::core::LLVMBuildLShr(self.llbuilder, lhs, rhs, UNNAMED)
+                let shifted = if opcode == Opcode::Ishl {
+                    llvm_sys::core::LLVMBuildShl(self.llbuilder, lhs, rhs, UNNAMED)
+                } else {
+                    llvm_sys::core::LLVMBuildLShr(self.llbuilder, lhs, rhs, UNNAMED)
+                };
+                // A shift by 32 or more gives 0, the amount is unsigned (a negative amount
+                // is a large one). LLVM leaves such a shift undefined, the select hides it.
+                let in_range = LLVMBuildICmp(
+                    self.llbuilder,
+                    llvm_sys::LLVMIntPredicate::LLVMIntULT,
+                    rhs,
+                    NonNull::from(self.cx.const_int(32)).as_ptr(),
+                    UNNAMED,
+                );
+                llvm_sys::core::LLVMBuildSelect(
+                    self.llbuilder,
+                    in_range,
+                    shifted,
+                    NonNull::from(self.cx.const_int(0)).as_ptr(),
+                    UNNAMED,
+                )
             }
             Opcode::Ixor => {
                 let lhs = NonNull::from(self.values[args[0]].get(self)).as_ptr();
@@ -904,13 +919,50 @@ impl<'ll> Builder<'_, '_, 'll> {
             Opcode::Sne => NonNull::from(self.strcmp(args, true)).as_ptr(),
             Opcode::Sqrt => NonNull::from(self.intrinsic(args, "llvm.sqrt.f64")).as_ptr(),
             Opcode::Exp => NonNull::from(self.intrinsic(args, "llvm.exp.f64")).as_ptr(),
+            // no LLVM intrinsics exist for these two; call libm directly
+            Opcode::Expm1 => NonNull::from(self.intrinsic(args, "expm1")).as_ptr(),
             Opcode::Ln => NonNull::from(self.intrinsic(args, "llvm.log.f64")).as_ptr(),
+            Opcode::Ln1p => NonNull::from(self.intrinsic(args, "log1p")).as_ptr(),
             Opcode::Log => NonNull::from(self.intrinsic(args, "llvm.log10.f64")).as_ptr(),
             Opcode::Clog2 => {
+                // ceil(log2(x)) of x taken as unsigned: 32 - ctlz(x - 1), and 0 for x = 0.
+                // ctlz(0) is defined as 32 (is_zero_poison = false), so x = 1 gives 0.
+                let arg = self.values[args[0]].get(self);
+                let zero = self.cx.const_int(0);
+                let x_minus_1 = llvm_sys::core::LLVMBuildSub(
+                    self.llbuilder,
+                    NonNull::from(arg).as_ptr(),
+                    NonNull::from(self.cx.const_int(1)).as_ptr(),
+                    UNNAMED,
+                );
+                let (ty, fun) = self
+                    .cx
+                    .intrinsic("llvm.ctlz.i32")
+                    .unwrap_or_else(|| unreachable!("intrinsic llvm.ctlz.i32 not found"));
                 let leading_zeros =
-                    NonNull::from(self.intrinsic(&[args[0], true.into()], "llvm.ctlz")).as_ptr();
+                    NonNull::from(self.call(ty, fun, &[&*x_minus_1, self.cx.const_bool(false)]))
+                        .as_ptr();
                 let total_bits = NonNull::from(self.cx.const_int(32)).as_ptr();
-                llvm_sys::core::LLVMBuildSub(self.llbuilder, total_bits, leading_zeros, UNNAMED)
+                let clog2 = llvm_sys::core::LLVMBuildSub(
+                    self.llbuilder,
+                    total_bits,
+                    leading_zeros,
+                    UNNAMED,
+                );
+                let is_zero = LLVMBuildICmp(
+                    self.llbuilder,
+                    llvm_sys::LLVMIntPredicate::LLVMIntEQ,
+                    NonNull::from(arg).as_ptr(),
+                    NonNull::from(zero).as_ptr(),
+                    UNNAMED,
+                );
+                llvm_sys::core::LLVMBuildSelect(
+                    self.llbuilder,
+                    is_zero,
+                    NonNull::from(zero).as_ptr(),
+                    clog2,
+                    UNNAMED,
+                )
             }
             Opcode::Floor => NonNull::from(self.intrinsic(args, "llvm.floor.f64")).as_ptr(),
             Opcode::Ceil => NonNull::from(self.intrinsic(args, "llvm.ceil.f64")).as_ptr(),
@@ -954,7 +1006,9 @@ impl<'ll> Builder<'_, '_, 'll> {
                 | Opcode::Fge
                 | Opcode::Sqrt
                 | Opcode::Exp
+                | Opcode::Expm1
                 | Opcode::Ln
+                | Opcode::Ln1p
                 | Opcode::Log
                 | Opcode::Clog2
                 | Opcode::Floor
@@ -978,14 +1032,16 @@ impl<'ll> Builder<'_, '_, 'll> {
             match fast_math_mode {
                 FastMathMode::Full => {
                     // Use all fast-math flags
-                    let fast_math_flags: c_uint = 0x1F; // This represents all flags set
+                    let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAll;
                     unsafe {
                         llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
                     }
                 }
                 FastMathMode::Partial => {
                     // Set specific fast-math flags
-                    let fast_math_flags: c_uint = 0x01 | 0x02 | 0x10; // Reassoc | Reciprocal | Contract
+                    let fast_math_flags: c_uint = llvm_sys::LLVMFastMathAllowReassoc
+                        | llvm_sys::LLVMFastMathAllowReciprocal
+                        | llvm_sys::LLVMFastMathAllowContract;
                     unsafe {
                         llvm_sys::core::LLVMSetFastMathFlags(val, fast_math_flags);
                     }

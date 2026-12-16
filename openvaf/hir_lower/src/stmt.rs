@@ -1,9 +1,12 @@
-use hir::{BranchWrite, Case, CaseCond, ContributeKind, ExprId, Node, Stmt, StmtId, Type};
+use hir::{
+    BranchWrite, Case, CaseCond, ContributeKind, Event, ExprId, GlobalEvent, Node, Stmt, StmtId,
+    Type,
+};
 use mir::builder::InstBuilder;
-use mir::{Opcode, F_ZERO};
+use mir::{Opcode, Value, F_ZERO, TRUE};
 
 use crate::body::BodyLoweringCtx;
-use crate::{CallBackKind, CurrentKind, ParamKind, PlaceKind};
+use crate::{CallBackKind, CurrentKind, LoweringCtx, ParamKind, PlaceKind};
 
 impl BodyLoweringCtx<'_, '_, '_> {
     pub(super) fn lower_stmt(&mut self, stmnt: StmtId) {
@@ -17,6 +20,11 @@ impl BodyLoweringCtx<'_, '_, '_> {
             Stmt::Expr(expr) => {
                 self.lower_expr(expr);
             }
+            Stmt::EventControl { event: Event::Global { kind, phases }, body }
+                if !self.ctx.compact =>
+            {
+                self.lower_global_event(*kind, phases, body)
+            }
             Stmt::EventControl { body, .. } => {
                 // TODO handle porperly
                 self.lower_stmt(body);
@@ -28,6 +36,13 @@ impl BodyLoweringCtx<'_, '_, '_> {
             Stmt::Contribute { kind, branch, rhs } => {
                 self.contribute(kind == ContributeKind::Potential, branch, rhs)
             }
+            Stmt::IndirectContribute { kind, branch, constraint_lhs, constraint_rhs } => self
+                .indirect_contribute(
+                    kind == ContributeKind::Potential,
+                    branch,
+                    constraint_lhs,
+                    constraint_rhs,
+                ),
 
             Stmt::Block { body } => {
                 for stmt in body {
@@ -52,6 +67,47 @@ impl BodyLoweringCtx<'_, '_, '_> {
             Stmt::WhileLoop { cond, body } => self.lower_loop(cond, |s| s.lower_stmt(body)),
             Stmt::Case { discr, case_arms } => self.lower_case(discr, case_arms),
         }
+    }
+
+    /// `@(initial_step(phases))` and `@(final_step(phases))` run their body only
+    /// if the simulator sets the INITIAL_STEP / FINAL_STEP flag and (when phases
+    /// are given) one of the phases is the current analysis.
+    fn lower_global_event(&mut self, kind: GlobalEvent, phases: &[String], body: StmtId) {
+        let flag = match kind {
+            GlobalEvent::InitialStep => ParamKind::InitialStep,
+            GlobalEvent::FinalStep => ParamKind::FinalStep,
+        };
+        let flag = self.ctx.use_param(flag);
+        self.ctx.make_cond(flag, |ctx, is_set| {
+            if !is_set {
+                return;
+            }
+            if phases.is_empty() {
+                BodyLoweringCtx { body: self.body, path: self.path, ctx }.lower_stmt(body);
+                return;
+            }
+            let in_phase = Self::any_analysis(ctx, phases);
+            ctx.make_cond(in_phase, |ctx, in_phase| {
+                if in_phase {
+                    BodyLoweringCtx { body: self.body, path: self.path, ctx }.lower_stmt(body);
+                }
+            });
+        });
+    }
+
+    /// `analysis(phases[0]) || analysis(phases[1]) || ...`
+    fn any_analysis(ctx: &mut LoweringCtx, phases: &[String]) -> Value {
+        let (phase, rest) = phases.split_first().unwrap();
+        let name = ctx.sconst(phase);
+        let is_phase = ctx.call1(CallBackKind::Analysis, &[name]);
+        let is_phase = ctx.insert_cast(is_phase, &Type::Integer, &Type::Bool);
+        if rest.is_empty() {
+            return is_phase;
+        }
+        ctx.make_select(
+            is_phase,
+            |ctx, is_phase| if is_phase { TRUE } else { Self::any_analysis(ctx, rest) },
+        )
     }
 
     fn lower_case(&mut self, discr: ExprId, case_arms: &[Case]) {
@@ -141,7 +197,24 @@ impl BodyLoweringCtx<'_, '_, '_> {
         self.ctx.switch_to_block(loop_end);
     }
 
-    fn contribute(&mut self, voltage_src: bool, mut write: BranchWrite, rhs: ExprId) {
+    fn contribute(&mut self, voltage_src: bool, write: BranchWrite, rhs: ExprId) {
+        let is_zero = self.body.get_expr(rhs).is_zero();
+        let rhs = self.lower_expr(rhs);
+        self.contribute_value(voltage_src, write, rhs, is_zero)
+    }
+
+    /// Stamps `rhs_value` into `write`'s branch as a contribution, exactly like
+    /// `V(write) <+ rhs_value` (or `I(write) <+ rhs_value` for current contributions),
+    /// but taking an already-lowered MIR value instead of an `ExprId`. Used both by
+    /// `contribute` (normal `<+` statements) and by indirect branch assignment, which
+    /// contributes a fresh implicit unknown instead of an evaluated expression.
+    fn contribute_value(
+        &mut self,
+        voltage_src: bool,
+        mut write: BranchWrite,
+        rhs: Value,
+        is_zero: bool,
+    ) {
         let mut negate = false;
         if let BranchWrite::Unnamed { hi, lo } = &mut write {
             self.lower_contribute_unnamed_branch(&mut negate, hi, lo, voltage_src)
@@ -149,7 +222,6 @@ impl BodyLoweringCtx<'_, '_, '_> {
         self.ctx.def_place(PlaceKind::IsVoltageSrc(write), voltage_src.into());
 
         let (mut hi, mut lo) = write.nodes(self.ctx.db);
-        let is_zero = self.body.get_expr(rhs).is_zero();
         if voltage_src && is_zero {
             if matches!(write, BranchWrite::Named(_)) {
                 self.lower_contribute_unnamed_branch(&mut negate, &mut hi, &mut lo, voltage_src)
@@ -163,7 +235,6 @@ impl BodyLoweringCtx<'_, '_, '_> {
             F_ZERO,
         );
 
-        let rhs = self.lower_expr(rhs);
         if rhs == F_ZERO {
             return;
         }
@@ -178,6 +249,32 @@ impl BodyLoweringCtx<'_, '_, '_> {
             self.ctx.ins().fadd(old, rhs)
         };
         self.ctx.def_place(place, new);
+    }
+
+    /// Lowers an indirect branch assignment `<dst> : <constraint_lhs> == <constraint_rhs>;`.
+    ///
+    /// Introduces one new free unknown `u`, contributes it into `branch` exactly like a
+    /// normal `<+` contribution (reusing `contribute_value`, so the backend's existing
+    /// voltage-src/current-src stamping - including automatic implicit current-unknown
+    /// augmentation for voltage contributions - applies unchanged), and adds an implicit
+    /// equation enforcing `constraint_lhs - constraint_rhs == 0`, which is solved for `u`.
+    fn indirect_contribute(
+        &mut self,
+        voltage_src: bool,
+        branch: BranchWrite,
+        constraint_lhs: ExprId,
+        constraint_rhs: ExprId,
+    ) {
+        let idx = self.ctx.intern.indirect_branch_equations.len() as u32;
+        let (eq, u) = self.ctx.implicit_equation(crate::ImplicitEquationKind::IndirectBranch(idx));
+        self.ctx.intern.indirect_branch_equations.push(eq);
+
+        self.contribute_value(voltage_src, branch, u, false);
+
+        let lhs = self.lower_expr(constraint_lhs);
+        let rhs = self.lower_expr(constraint_rhs);
+        let residual = self.ctx.ins().fsub(lhs, rhs);
+        self.ctx.def_resist_residual(residual, eq);
     }
 
     fn lower_contribute_unnamed_branch(

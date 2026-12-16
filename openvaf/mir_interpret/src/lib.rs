@@ -1,5 +1,4 @@
 use std::ffi::c_void;
-use std::mem::size_of_val;
 use std::slice;
 
 use mir::{Block, FuncRef, Function, Inst, Opcode, Param, Value, ValueDef};
@@ -128,11 +127,14 @@ impl<'a> Interpreter<'a> {
             mir::Opcode::OptBarrier => args(0),
             mir::Opcode::Sqrt => f64::sqrt(args(0).f64()).into(),
             mir::Opcode::Exp => f64::exp(args(0).f64()).into(),
+            mir::Opcode::Expm1 => f64::exp_m1(args(0).f64()).into(),
             mir::Opcode::Ln => f64::ln(args(0).f64()).into(),
+            mir::Opcode::Ln1p => f64::ln_1p(args(0).f64()).into(),
             mir::Opcode::Log => f64::log10(args(0).f64()).into(),
             mir::Opcode::Clog2 => {
-                let val = args(0).i32();
-                let val = 8 * size_of_val(&val) as i32 - val.leading_zeros() as i32;
+                // ceil(log2(x)) of x taken as unsigned, 0 for x = 0
+                let val = args(0).i32() as u32;
+                let val = if val == 0 { 0 } else { 32 - (val - 1).leading_zeros() as i32 };
                 val.into()
             }
             mir::Opcode::Floor => f64::floor(args(0).f64()).into(),
@@ -154,8 +156,15 @@ impl<'a> Interpreter<'a> {
             mir::Opcode::Imul => (args(0).i32() * args(1).i32()).into(),
             mir::Opcode::Idiv => (args(0).i32() / args(1).i32()).into(),
             mir::Opcode::Irem => (args(0).i32() % args(1).i32()).into(),
-            mir::Opcode::Ishl => (args(0).i32() << args(1).i32()).into(),
-            mir::Opcode::Ishr => (args(0).i32() >> args(1).i32()).into(),
+            // as in the generated code: zeroes are shifted in, the amount is unsigned and a
+            // shift by 32 or more gives 0
+            mir::Opcode::Ishl => {
+                args(0).i32().checked_shl(args(1).i32() as u32).unwrap_or(0).into()
+            }
+            mir::Opcode::Ishr => {
+                ((args(0).i32() as u32).checked_shr(args(1).i32() as u32).unwrap_or(0) as i32)
+                    .into()
+            }
             mir::Opcode::Ixor => (args(0).i32() ^ args(1).i32()).into(),
             mir::Opcode::Iand => (args(0).i32() & args(1).i32()).into(),
             mir::Opcode::Ior => (args(0).i32() | args(1).i32()).into(),

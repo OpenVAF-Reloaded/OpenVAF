@@ -2,24 +2,27 @@ use hir::builtin::{
     FLICKER_NOISE_NAME, NOISE_TABLE_FILE_NAME, NOISE_TABLE_INLINE_NAME, WHITE_NOISE_NAME,
 };
 use hir::signatures::{
-    ABS_INT, ABS_REAL, BOOL_EQ, DDX_POT, IDTMOD_IC, IDTMOD_IC_MODULUS, IDTMOD_IC_MODULUS_OFFSET,
-    IDTMOD_IC_MODULUS_OFFSET_NATURE, IDTMOD_IC_MODULUS_OFFSET_TOL, IDTMOD_NO_IC, IDT_IC,
-    IDT_IC_ASSERT, IDT_IC_ASSERT_NATURE, IDT_IC_ASSERT_TOL, IDT_NO_IC, INT_EQ, INT_OP,
-    LIMIT_BUILTIN_FUNCTION, MAX_INT, MAX_REAL, NATURE_ACCESS_BRANCH, NATURE_ACCESS_NODES,
-    NATURE_ACCESS_NODE_GND, NATURE_ACCESS_PORT_FLOW, REAL_EQ, REAL_OP, SIMPARAM_DEFAULT,
-    SIMPARAM_NO_DEFAULT, STR_EQ,
+    ABSDELAY_MAX, ABS_INT, ABS_REAL, BOOL_EQ, DDX_POT, IDTMOD_IC, IDTMOD_IC_MODULUS,
+    IDTMOD_IC_MODULUS_OFFSET, IDTMOD_IC_MODULUS_OFFSET_NATURE, IDTMOD_IC_MODULUS_OFFSET_TOL,
+    IDTMOD_NO_IC, IDT_IC, IDT_IC_ASSERT, IDT_IC_ASSERT_NATURE, IDT_IC_ASSERT_TOL, IDT_NO_IC,
+    INT_EQ, INT_OP, LIMIT_BUILTIN_FUNCTION, MAX_INT, MAX_REAL, NATURE_ACCESS_BRANCH,
+    NATURE_ACCESS_NODES, NATURE_ACCESS_NODE_GND, NATURE_ACCESS_PORT_FLOW, REAL_EQ, REAL_OP,
+    SIMPARAM_DEFAULT, SIMPARAM_NO_DEFAULT, STR_EQ,
 };
-use hir::{Body, BuiltIn, Expr, ExprId, Literal, /*ParamSysFun,*/ Ref, ResolvedFun, Type};
+use hir::{
+    Body, BuiltIn, Expr, ExprId, Literal, /*ParamSysFun,*/ RandomForm, Ref, ResolvedFun, Type,
+};
 use mir::builder::InstBuilder;
-use mir::{Opcode, Value, FALSE, F_ZERO, GRAVESTONE, INFINITY, TRUE, ZERO};
+use mir::{Opcode, Value, FALSE, F_ONE, F_ZERO, GRAVESTONE, INFINITY, TRUE, ZERO};
 use stdx::iter::zip;
 use syntax::ast::{BinaryOp, UnaryOp};
 
 use crate::body::BodyLoweringCtx;
+use crate::ctx::LoweringCtx;
 use crate::fmt::DisplayKind;
 use crate::{
-    CallBackKind, CurrentKind, IdtKind, ImplicitEquationKind, NoiseTable, ParamKind, PlaceKind,
-    RetFlag,
+    CallBackKind, CrossingSlot, CurrentKind, HiddenStateKey, IdtKind, ImplicitEquationKind,
+    NoiseTable, ParamKind, PlaceKind, RandomGen, RetFlag, TransitionSlot,
 };
 
 impl BodyLoweringCtx<'_, '_, '_> {
@@ -80,7 +83,7 @@ impl BodyLoweringCtx<'_, '_, '_> {
         let is_inf = self.body.as_literal(arg) == Some(&Literal::Inf);
         let arg_ = self.lower_expr(arg);
         match op {
-            UnaryOp::BitNegate => self.ctx.ins().ineg(arg_),
+            UnaryOp::BitNegate => self.ctx.ins().inot(arg_),
             UnaryOp::Not => self.ctx.ins().bnot(arg_),
             UnaryOp::Neg => {
                 // Special case INFINITY
@@ -323,6 +326,10 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 let arg0 = self.lower_expr(args[0]);
                 self.ctx.ins().exp(arg0)
             }
+            BuiltIn::expm1 => {
+                let arg0 = self.lower_expr(args[0]);
+                self.ctx.ins().expm1(arg0)
+            }
 
             BuiltIn::limexp => {
                 let arg0 = self.lower_expr(args[0]);
@@ -354,6 +361,10 @@ impl BodyLoweringCtx<'_, '_, '_> {
             BuiltIn::ln => {
                 let arg0 = self.lower_expr(args[0]);
                 self.ctx.ins().ln(arg0)
+            }
+            BuiltIn::ln1p => {
+                let arg0 = self.lower_expr(args[0]);
+                self.ctx.ins().ln1p(arg0)
             }
             BuiltIn::sin => {
                 let arg0 = self.lower_expr(args[0]);
@@ -666,13 +677,10 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 self.ctx.finish_limit(state, res)
             }
             BuiltIn::discontinuity => {
-                // AB: Negative literals are represented as UnaryOp::Neg(Literal)
-                //     We have a function for that now.
-                if self.ctx.inside_lim && Some(-1) == self.body.as_literalsignedint(&args[0]) {
-                    self.ctx.call(CallBackKind::LimDiscontinuity, &[]);
-                } else {
-                    // TODO implement support for discontinuity?
-                }
+                // without an argument it behaves as $discontinuity(0)
+                let degree = args.first().map_or(ZERO, |&arg| self.lower_expr(arg));
+                let in_limit = self.ctx.inside_lim;
+                self.ctx.call(CallBackKind::Discontinuity { in_limit }, &[degree]);
                 GRAVESTONE
             }
             BuiltIn::finish => {
@@ -689,45 +697,580 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 GRAVESTONE
             }
 
-            /* TODO: absdelay
             BuiltIn::absdelay => {
-                let arg = self.lower_expr(args[0]);
-                let mut delay = self.lower_expr(args[1]);
-                let (eq1, res) = self.ctx.implicit_equation(ImplicitEquationKind::Absdelay);
-                let (eq2, intermediate) = self.ctx.implicit_equation(ImplicitEquationKind::Absdelay);
-                if signature == ABSDELAY_MAX {
-                    let max_delay = self.lower_expr(args[2]);
-                    let use_delay = self.ctx.ins().fle(delay, max_delay);
-                    delay = self.lower_select_with(use_delay, |_| delay, |_| max_delay);
-                } else {
-                    delay = self.ctx.call1(CallBackKind::StoreDelayTime(eq1), &[delay]);
+                let delay_idx = self.ctx.intern.absdelay_equations.len() as u32;
+                let y_expr = self.lower_expr(args[0]);
+                let mut td = self.lower_expr(args[1]);
+                let has_maxdelay = signature == ABSDELAY_MAX;
+                if has_maxdelay {
+                    let tdmax = self.lower_expr(args[2]);
+                    // Store the raw (unclamped) upper bound for OSDI exposure.
+                    self.ctx.def_place(PlaceKind::AbsDelayMax(delay_idx), tdmax);
+                    let use_td = self.ctx.ins().fle(td, tdmax);
+                    td = self.lower_select_with(use_td, |_| td, |_| tdmax);
                 }
 
-                let mut resist_val = self.ctx.ins().fsub(res, arg);
-                resist_val = self.ctx.ins().fdiv(resist_val, delay);
-                self.ctx.def_resist_residual(resist_val, eq1);
-                self.ctx.def_react_residual(intermediate, eq1);
+                // Synthetic input node: equation V(y_synth) = y_expr
+                let (eq_y, y_val) =
+                    self.ctx.implicit_equation(ImplicitEquationKind::AbsDelayInput(delay_idx));
+                // Output node: equation stamped entirely by the simulator (history lookup)
+                let (eq_z, z_val) =
+                    self.ctx.implicit_equation(ImplicitEquationKind::AbsDelayOutput(delay_idx));
 
-                let mut resist_val = self.ctx.ins().fsub(res, intermediate);
-                resist_val = self.ctx.ins().fdiv(resist_val, delay);
-                self.ctx.def_resist_residual(resist_val, eq2);
-                let react_val = self.ctx.ins().fdiv(res, F_THREE);
-                self.ctx.def_react_residual(react_val, eq2);
+                self.ctx.intern.absdelay_equations.push((eq_y, eq_z, has_maxdelay));
 
-                res
-            }*/
-            BuiltIn::slew | BuiltIn::transition | BuiltIn::limit | BuiltIn::absdelay => {
-                self.lower_expr(args[0])
+                // Resistive residual for eq_y: y_expr - V(y_synth) = 0
+                let resist_y = self.ctx.ins().fsub(y_expr, y_val);
+                self.ctx.def_resist_residual(resist_y, eq_y);
+
+                // Store td so the simulator can read it during matrix stamping
+                self.ctx.def_place(PlaceKind::AbsDelayTime(delay_idx), td);
+
+                // The absdelay result is V(z); eq_z's equation is handled by the simulator
+                z_val
             }
+            BuiltIn::slew if !self.ctx.compact && args.len() > 1 => self.lower_slew(args),
+            BuiltIn::transition if !self.ctx.compact => self.lower_transition(args),
+            BuiltIn::slew | BuiltIn::transition | BuiltIn::limit => self.lower_expr(args[0]),
+            BuiltIn::last_crossing if !self.ctx.compact => self.lower_last_crossing(args),
+            // compact models have no crossings
+            BuiltIn::last_crossing => self.ctx.fconst(-1.0),
+
+            BuiltIn::laplace_nd
+            | BuiltIn::laplace_np
+            | BuiltIn::laplace_zd
+            | BuiltIn::laplace_zp => self.lower_laplace(builtin, args),
+
+            BuiltIn::random
+            | BuiltIn::arandom
+            | BuiltIn::dist_uniform
+            | BuiltIn::dist_normal
+            | BuiltIn::dist_exponential
+            | BuiltIn::dist_poisson
+            | BuiltIn::dist_chi_square
+            | BuiltIn::dist_t
+            | BuiltIn::dist_erlang
+            | BuiltIn::rdist_uniform
+            | BuiltIn::rdist_normal
+            | BuiltIn::rdist_exponential
+            | BuiltIn::rdist_poisson
+            | BuiltIn::rdist_chi_square
+            | BuiltIn::rdist_t
+            | BuiltIn::rdist_erlang => self.lower_random(builtin, signature, args),
 
             _ => unreachable!(),
         }
     }
 
+    /// Lowers `$random`/`$arandom`/`$dist_*`/`$rdist_*`.
+    ///
+    /// - `$arandom(seed, type)`, `$rdist_*(seed, ..., type)` return the mean of the
+    ///   distribution (0, (start + end) / 2, mean, df; 0 for `$rdist_t`), the seed
+    ///   is ignored.
+    /// - `$random(var)`, `$arandom(var)`, `$dist_*(var, ...)`,
+    ///   `$rdist_*(var, ...)`: the generator state is the variable.
+    /// - In initializers `$arandom(constant)` and `$rdist_*(constant, ...)` are
+    ///   pure: they return the first value of the sequence of the seed.
+    /// - `$random()`, `$arandom()`, `$arandom(constant)`,
+    ///   `$rdist_*(constant, ...)`: the generator state is hidden state. Each
+    ///   call site gets a site id. Init seeds the state with the constant or
+    ///   (without one) with the entity seed mixed with the site id.
+    ///
+    /// A generator call computes the next state and returns its random value.
+    fn lower_random(
+        &mut self,
+        builtin: BuiltIn,
+        signature: hir::signatures::Signature,
+        args: &[ExprId],
+    ) -> Value {
+        // IEEE 1364-2005 generator (--ieee1364)
+        let ieee1364 = self.ctx.db.ieee1364_flag();
+        let gen = match builtin {
+            BuiltIn::dist_uniform => RandomGen::UniformInt,
+            BuiltIn::dist_normal => RandomGen::NormalInt,
+            BuiltIn::dist_exponential => RandomGen::ExponentialInt,
+            BuiltIn::dist_poisson => RandomGen::PoissonInt,
+            BuiltIn::dist_chi_square => RandomGen::ChiSquareInt,
+            BuiltIn::dist_t => RandomGen::TInt,
+            BuiltIn::dist_erlang => RandomGen::ErlangInt,
+            BuiltIn::rdist_uniform => RandomGen::UniformReal,
+            BuiltIn::rdist_normal => RandomGen::NormalReal,
+            BuiltIn::rdist_exponential => RandomGen::ExponentialReal,
+            BuiltIn::rdist_poisson => RandomGen::PoissonReal,
+            BuiltIn::rdist_chi_square => RandomGen::ChiSquareReal,
+            BuiltIn::rdist_t => RandomGen::TReal,
+            BuiltIn::rdist_erlang => RandomGen::ErlangReal,
+            _ => RandomGen::Random,
+        };
+        let next_cb = CallBackKind::RandomNext { gen, ieee1364 };
+        let value_cb = CallBackKind::RandomValue { gen, ieee1364 };
+        let zero = if gen.is_real() { F_ZERO } else { ZERO };
+        // RandomNext and RandomValue both take the old state (followed by the
+        // generator arguments)
+        match RandomForm::new(builtin, signature).unwrap() {
+            RandomForm::Typed if builtin == BuiltIn::rdist_uniform => {
+                let start = self.lower_expr(args[1]);
+                let end = self.lower_expr(args[2]);
+                let sum = self.ctx.ins().fadd(start, end);
+                let half = self.ctx.fconst(0.5);
+                self.ctx.ins().fmul(sum, half)
+            }
+            // mean, mean, df
+            RandomForm::Typed
+                if matches!(
+                    builtin,
+                    BuiltIn::rdist_normal
+                        | BuiltIn::rdist_exponential
+                        | BuiltIn::rdist_poisson
+                        | BuiltIn::rdist_chi_square
+                ) =>
+            {
+                self.lower_expr(args[1])
+            }
+            // mean
+            RandomForm::Typed if builtin == BuiltIn::rdist_erlang => self.lower_expr(args[2]),
+            // $arandom, $rdist_t (0 also for df <= 1, where the mean is undefined)
+            RandomForm::Typed => zero,
+            RandomForm::VarSeed => {
+                let state = self.lower_expr(args[0]);
+                let mut operands = vec![state];
+                operands.extend(args[1..].iter().map(|&arg| self.lower_expr(arg)));
+                let next = self.ctx.call1(next_cb, &operands);
+                let dst = self.body.get_expr(args[0]).as_assignment_lhs();
+                self.ctx.def_place(dst.into(), next);
+                self.ctx.call1(value_cb, &operands)
+            }
+            RandomForm::ConstSeed if self.ctx.pure_random => {
+                let operands: Vec<_> = args.iter().map(|&arg| self.lower_expr(arg)).collect();
+                self.ctx.call1(value_cb, &operands)
+            }
+            // rejected by validation (requires full Verilog-A semantics)
+            _ if self.ctx.compact || self.ctx.pure_random => zero,
+            _ => {
+                let idx = self.ctx.num_randoms;
+                self.ctx.num_randoms += 1;
+                if let Some(&seed) = args.first() {
+                    self.ctx.random_seeds.push((idx, self.body.to_body(), seed));
+                }
+                // the current state (initialized with the accepted state at entry) so that
+                // each execution of the call (e.g. in a loop) advances the generator
+                let state = self.ctx.use_place(PlaceKind::RandomOutput(idx));
+                // the arguments after the (constant) seed
+                let mut operands = vec![state];
+                operands.extend(args.iter().skip(1).map(|&arg| self.lower_expr(arg)));
+                let next = self.ctx.call1(next_cb, &operands);
+                self.ctx.def_place(PlaceKind::RandomOutput(idx), next);
+                self.ctx.call1(value_cb, &operands)
+            }
+        }
+    }
+
+    /// Lowers `slew(x, max_pos_slew_rate [, max_neg_slew_rate])`.
+    ///
+    /// The output of each call site is hidden state (`last_x`). If `dt != 0` and
+    /// `$abstime != 0` the change `x - last_x` is limited to
+    /// `[max_neg_slew_rate * dt, max_pos_slew_rate * dt]`. Otherwise the output is
+    /// `x`. The negative rate defaults to `-max_pos_slew_rate`. While slewing the
+    /// derivative of the output with respect to `x` is zero.
+    fn lower_slew(&mut self, args: &[ExprId]) -> Value {
+        let x = self.lower_expr(args[0]);
+        let max_slew = self.lower_expr(args[1]);
+        let min_slew = if let Some(&arg) = args.get(2) {
+            self.lower_expr(arg)
+        } else {
+            self.ctx.ins().fneg(max_slew)
+        };
+
+        let idx = self.ctx.num_slews;
+        self.ctx.num_slews += 1;
+        let last_x = self.ctx.use_param(ParamKind::HiddenState(HiddenStateKey::Slew(idx)));
+        let dt = self.ctx.use_param(ParamKind::TimeStep);
+        let t = self.ctx.use_param(ParamKind::Abstime);
+
+        let dt_nonzero = self.ctx.ins().fne(dt, F_ZERO);
+        let t_nonzero = self.ctx.ins().fne(t, F_ZERO);
+        let limit = self.lower_select_with(dt_nonzero, |_| t_nonzero, |_| FALSE);
+        let x = self.lower_select_with(
+            limit,
+            |mut ctx| {
+                let delta = ctx.ctx.ins().fsub(x, last_x);
+                let max_delta = ctx.ctx.ins().fmul(max_slew, dt);
+                let rising = ctx.ctx.ins().fgt(delta, max_delta);
+                ctx.lower_select_with(
+                    rising,
+                    |ctx| ctx.ctx.ins().fadd(last_x, max_delta),
+                    |mut ctx| {
+                        let min_delta = ctx.ctx.ins().fmul(min_slew, dt);
+                        let falling = ctx.ctx.ins().flt(delta, min_delta);
+                        ctx.lower_select_with(
+                            falling,
+                            |ctx| ctx.ctx.ins().fadd(last_x, min_delta),
+                            |_| x,
+                        )
+                    },
+                )
+            },
+            |_| x,
+        );
+        self.ctx.def_place(PlaceKind::SlewOutput(idx), x);
+        x
+    }
+
+    /// Lowers `transition(x [, td [, tr [, tf [, time_tol]]]])`.
+    ///
+    /// The input of each call site is hidden state. Eval stores `$abstime + td`,
+    /// `tr`, `tf`, and `time_tol` for the simulator, which computes the output
+    /// waveform. If `dt > 0` the output is read from the slot written by the
+    /// simulator (its derivative with respect to `x` is zero). Otherwise the output
+    /// is `x`. `td`, `tr`, and `time_tol` default to 0, `tf` defaults to `tr`.
+    /// Negative values are clamped to 0.
+    fn lower_transition(&mut self, args: &[ExprId]) -> Value {
+        let x = self.lower_expr(args[0]);
+        let mut arg = |i: usize| args.get(i).map(|&arg| self.lower_expr(arg));
+        let td = arg(1).unwrap_or(F_ZERO);
+        let tr = arg(2).unwrap_or(F_ZERO);
+        let tf = arg(3).unwrap_or(tr);
+        let time_tol = arg(4).unwrap_or(F_ZERO);
+        // negative delays, transition times and tolerances are treated as 0
+        let [td, tr, tf, time_tol] = [td, tr, tf, time_tol].map(|val| {
+            let positive = self.ctx.ins().fgt(val, F_ZERO);
+            self.lower_select_with(positive, |_| val, |_| F_ZERO)
+        });
+
+        let idx = self.ctx.num_transitions;
+        self.ctx.num_transitions += 1;
+        let t = self.ctx.use_param(ParamKind::Abstime);
+        let begin = self.ctx.ins().fadd(t, td);
+        for (slot, val) in [
+            (TransitionSlot::Input, x),
+            (TransitionSlot::Begin, begin),
+            (TransitionSlot::Rise, tr),
+            (TransitionSlot::Fall, tf),
+            (TransitionSlot::TimeTol, time_tol),
+        ] {
+            self.ctx.def_place(PlaceKind::Transition(idx, slot), val);
+        }
+
+        let dt = self.ctx.use_param(ParamKind::TimeStep);
+        let advanced = self.ctx.ins().fgt(dt, F_ZERO);
+        self.lower_select_with(
+            advanced,
+            |ctx| ctx.ctx.use_param(ParamKind::TransitionOutput(idx)),
+            |_| x,
+        )
+    }
+
+    /// Lowers `last_crossing(x [, direction])`.
+    ///
+    /// Each call site keeps the times of the last rising and falling zero crossings
+    /// (-1 if none), the last nonzero value of `x`, and `x` as hidden state. If
+    /// `dt > 0` and `x` changed its sign since the last accepted point (a zero
+    /// counts as the sign of the last nonzero value) the crossing time is
+    /// interpolated linearly. Returns the time of the last falling (`direction < 0`),
+    /// rising (`direction > 0`), or any (`direction == 0`, default) crossing.
+    fn lower_last_crossing(&mut self, args: &[ExprId]) -> Value {
+        let x = self.lower_expr(args[0]);
+        let dir = args.get(1).map(|&arg| self.lower_expr(arg));
+
+        let idx = self.ctx.num_last_crossings;
+        self.ctx.num_last_crossings += 1;
+        let state = |ctx: &mut LoweringCtx, slot| {
+            ctx.use_param(ParamKind::HiddenState(HiddenStateKey::LastCrossing(idx, slot)))
+        };
+        let rising_t = state(self.ctx, CrossingSlot::Rising);
+        let falling_t = state(self.ctx, CrossingSlot::Falling);
+        let last_nz = state(self.ctx, CrossingSlot::LastNonZero);
+        let last_x = state(self.ctx, CrossingSlot::Input);
+        let dt = self.ctx.use_param(ParamKind::TimeStep);
+        let t = self.ctx.use_param(ParamKind::Abstime);
+
+        let x_zero = self.ctx.ins().feq(x, F_ZERO);
+        let new_nz = self.lower_select_with(x_zero, |_| last_nz, |_| x);
+        self.ctx.def_place(PlaceKind::LastCrossingOutput(idx, CrossingSlot::LastNonZero), new_nz);
+        self.ctx.def_place(PlaceKind::LastCrossingOutput(idx, CrossingSlot::Input), x);
+
+        // sign of the last point, a zero has the sign of the last nonzero value
+        let last_zero = self.ctx.ins().feq(last_x, F_ZERO);
+        let last_sign = self.lower_select_with(last_zero, |_| last_nz, |_| last_x);
+
+        let crossing_time = |ctx: &mut LoweringCtx| {
+            // t - x / (x - last_x) * dt
+            let dx = ctx.ins().fsub(x, last_x);
+            let frac = ctx.ins().fdiv(x, dx);
+            let back = ctx.ins().fmul(frac, dt);
+            ctx.ins().fsub(t, back)
+        };
+        let advanced = self.ctx.ins().fgt(dt, F_ZERO);
+        let x_pos = self.ctx.ins().fgt(x, F_ZERO);
+        let x_neg = self.ctx.ins().flt(x, F_ZERO);
+        let last_pos = self.ctx.ins().fgt(last_sign, F_ZERO);
+        let last_neg = self.ctx.ins().flt(last_sign, F_ZERO);
+        let rises = self.lower_select_with(
+            advanced,
+            |mut ctx| ctx.lower_select_with(x_pos, |_| last_neg, |_| FALSE),
+            |_| FALSE,
+        );
+        let falls = self.lower_select_with(
+            advanced,
+            |mut ctx| ctx.lower_select_with(x_neg, |_| last_pos, |_| FALSE),
+            |_| FALSE,
+        );
+        let rising_t = self.lower_select_with(rises, |ctx| crossing_time(ctx.ctx), |_| rising_t);
+        let falling_t = self.lower_select_with(falls, |ctx| crossing_time(ctx.ctx), |_| falling_t);
+        self.ctx.def_place(PlaceKind::LastCrossingOutput(idx, CrossingSlot::Rising), rising_t);
+        self.ctx.def_place(PlaceKind::LastCrossingOutput(idx, CrossingSlot::Falling), falling_t);
+
+        let falling_later = self.ctx.ins().fgt(falling_t, rising_t);
+        let any_t = self.lower_select_with(falling_later, |_| falling_t, |_| rising_t);
+        let Some(dir) = dir else { return any_t };
+        let falling = self.ctx.ins().ilt(dir, ZERO);
+        self.lower_select_with(
+            falling,
+            |_| falling_t,
+            |mut ctx| {
+                let rising = ctx.ctx.ins().igt(dir, ZERO);
+                ctx.lower_select_with(rising, |_| rising_t, |_| any_t)
+            },
+        )
+    }
+
+    /// Lowers `laplace_nd`/`laplace_np`/`laplace_zd`/`laplace_zp(in, num_or_zero, den_or_pole
+    /// [, tol|nature])`.
+    ///
+    /// The transfer function `H(s) = num(s)/den(s)` is converted at compile time into an
+    /// equivalent controllable-canonical-form state-space realization (a small system of
+    /// first-order ODEs), reusing the same `idt`-style implicit-equation + resistive/reactive
+    /// residual machinery as the `idt()` builtin. The output is then a purely algebraic
+    /// combination of the resulting state values, so this needs no special-casing anywhere
+    /// downstream (`sim_back`/`osdi` treat the states as ordinary implicit unknowns).
+    /// The optional trailing tolerance/nature argument is accepted for signature compatibility
+    /// but has no effect: the realization is an exact algebraic transformation, not an
+    /// approximation that could benefit from an error tolerance.
+    fn lower_laplace(&mut self, kind: BuiltIn, args: &[ExprId]) -> Value {
+        let input = self.lower_expr(args[0]);
+
+        let num_is_roots = matches!(kind, BuiltIn::laplace_zd | BuiltIn::laplace_zp);
+        let den_is_roots = matches!(kind, BuiltIn::laplace_np | BuiltIn::laplace_zp);
+
+        let num = self.lower_laplace_array_arg(args[1]);
+        let den = self.lower_laplace_array_arg(args[2]);
+
+        let num = if num_is_roots { self.laplace_roots_to_poly(&num) } else { num };
+        let den = if den_is_roots { self.laplace_roots_to_poly(&den) } else { den };
+
+        self.laplace_state_space(input, &num, &den)
+    }
+
+    /// Lowers a `num`/`den` (or `zero`/`pole`) argument of a `laplace_*` call to its element
+    /// `Value`s, in ascending order. Two shapes are accepted (see `hir_ty::inference::
+    /// infere_laplace_array_arg`): a bare reference to a module-body array variable, read
+    /// directly via `ctx.read_variable` per element (no array-literal `ExprId`s exist for this
+    /// case at all); or an ordinary array-literal expression (`'{a, b, c}'`/`{a, b, c}`), whose
+    /// elements are lowered individually via `lower_expr` (falling back to treating the whole
+    /// expression as a single-element array if it's neither — defensive, not expected to
+    /// trigger given the type-level `ArrayAnyLength` requirement).
+    fn lower_laplace_array_arg(&mut self, expr: ExprId) -> Vec<Value> {
+        // The coefficients are real numbers. An element is cast here if it is an integer:
+        // a vector of integers only (`{0, 1}`) is of an integer type as a whole, and the
+        // cast of the whole vector is not part of its elements.
+        if let Some(vars) = self.body.array_var_ref(expr) {
+            return vars
+                .iter()
+                .map(|&var| {
+                    let val = self.ctx.read_variable(var);
+                    match var.ty(self.ctx.db) {
+                        Type::Integer => self.ctx.insert_cast(val, &Type::Integer, &Type::Real),
+                        _ => val,
+                    }
+                })
+                .collect();
+        }
+
+        let elem_ids: Vec<ExprId> = match self.body.get_expr(expr) {
+            Expr::Array(elems) => elems.to_vec(),
+            _ => vec![expr],
+        };
+        elem_ids
+            .iter()
+            .map(|&e| {
+                // A literal 0 is F_ZERO, also in a vector that casts its integers: zero
+                // stays recognizable as zero (see laplace_state_space)
+                if matches!(self.body.get_expr(e), Expr::Literal(Literal::Int(0))) {
+                    return F_ZERO;
+                }
+                let val = self.lower_expr(e);
+                match self.resolved_ty(e) {
+                    Type::Integer => self.ctx.insert_cast(val, &Type::Integer, &Type::Real),
+                    _ => val,
+                }
+            })
+            .collect()
+    }
+
+    /// Expands roots into the coefficients of their polynomial, `poly[i]` being the
+    /// coefficient of `s^i`.
+    ///
+    /// The roots are pairs of numbers, the real and the imaginary part of each root, and
+    /// the polynomial is the product of `1 - s/root`, with the factor `s` for a root at
+    /// the origin (Verilog-AMS 2023, 4.5.11.1). A complex root comes with its conjugate
+    /// and the coefficients of the product are real; they are complex on the way, since
+    /// the factors are multiplied one at a time.
+    fn laplace_roots_to_poly(&mut self, roots: &[Value]) -> Vec<Value> {
+        let mut poly = vec![(F_ONE, F_ZERO)];
+        for root in roots.chunks(2) {
+            let re = root[0];
+            let im = root.get(1).copied().unwrap_or(F_ZERO);
+            let re2 = self.ctx.ins().fmul(re, re);
+            let im2 = self.ctx.ins().fmul(im, im);
+            let norm = self.ctx.ins().fadd(re2, im2);
+            let at_origin = self.ctx.ins().feq(norm, F_ZERO);
+            // the factor c0 + c1 s: s at the origin, 1 - s conj(root) / |root|^2 elsewhere
+            let [c0, c1_re, c1_im] = self.lower_multi_select(at_origin, |ctx, at_origin| {
+                if at_origin {
+                    [F_ZERO, F_ONE, F_ZERO]
+                } else {
+                    let neg_re = ctx.ctx.ins().fneg(re);
+                    [F_ONE, ctx.ctx.ins().fdiv(neg_re, norm), ctx.ctx.ins().fdiv(im, norm)]
+                }
+            });
+
+            let n = poly.len();
+            let mut next = Vec::with_capacity(n + 1);
+            for i in 0..=n {
+                // c0 * poly[i] + c1 * poly[i - 1]
+                let (mut sum_re, mut sum_im) = (F_ZERO, F_ZERO);
+                if i < n {
+                    let (p_re, p_im) = poly[i];
+                    sum_re = self.ctx.ins().fmul(c0, p_re);
+                    sum_im = self.ctx.ins().fmul(c0, p_im);
+                }
+                if i >= 1 {
+                    let (p_re, p_im) = poly[i - 1];
+                    let re_re = self.ctx.ins().fmul(c1_re, p_re);
+                    let im_im = self.ctx.ins().fmul(c1_im, p_im);
+                    let term_re = self.ctx.ins().fsub(re_re, im_im);
+                    let re_im = self.ctx.ins().fmul(c1_re, p_im);
+                    let im_re = self.ctx.ins().fmul(c1_im, p_re);
+                    let term_im = self.ctx.ins().fadd(re_im, im_re);
+                    sum_re = self.ctx.ins().fadd(sum_re, term_re);
+                    sum_im = self.ctx.ins().fadd(sum_im, term_im);
+                }
+                next.push((sum_re, sum_im));
+            }
+            poly = next;
+        }
+        poly.into_iter().map(|(re, _)| re).collect()
+    }
+
+    /// Builds a realization of `H(s) = num(s)/den(s)` (both ascending-power coefficient lists,
+    /// `den` non-empty) driven by `input`, and returns the algebraic output value `y`.
+    ///
+    /// `num = quot * den + rem` with a remainder of a lower degree than `den`. The remainder
+    /// over `den` is realized in controllable canonical form. The quotient is a polynomial in
+    /// `s`, empty if `num` is of a lower degree than `den`: its constant is a direct
+    /// feedthrough, and every further power of `s` is one more unknown, the time derivative of
+    /// the one before it.
+    fn laplace_state_space(&mut self, input: Value, num: &[Value], den: &[Value]) -> Value {
+        // Coefficients that are zero at compile time at the top of the denominator do not
+        // count for its degree: the highest coefficient is divided by. A denominator of
+        // literal zeros only is rejected by the validation; should one get here, its
+        // lowest coefficient is kept.
+        let den_len = den.iter().rposition(|&a| a != F_ZERO).map_or(1, |i| i + 1);
+        let den = &den[..den_len.min(den.len())];
+        assert!(!den.is_empty(), "laplace filter without denominator coefficients");
+
+        let n = den.len() - 1;
+        let a_n = den[n];
+
+        // Coefficients that are zero at compile time at the top of the numerator do not
+        // count for its degree: each of them would add a quotient term of zero, with an
+        // equation of its own for one more time derivative.
+        let num_len = num.iter().rposition(|&b| b != F_ZERO).map_or(0, |i| i + 1);
+        let num = &num[..num_len];
+
+        let mut rem = num.to_vec();
+        let mut quot = vec![F_ZERO; num.len().saturating_sub(n)];
+        for k in (0..quot.len()).rev() {
+            let q = self.ctx.ins().fdiv(rem[n + k], a_n);
+            quot[k] = q;
+            for i in 0..n {
+                let term = self.ctx.ins().fmul(q, den[i]);
+                rem[i + k] = self.ctx.ins().fsub(rem[i + k], term);
+            }
+        }
+        rem.truncate(n);
+
+        // y = quot(s) u + ...
+        let mut y = F_ZERO;
+        let mut derivative = input;
+        for (k, &q) in quot.iter().enumerate() {
+            if k > 0 {
+                // unknown - ddt(derivative) = 0
+                let idx = self.ctx.intern.implicit_equations.len() as u32;
+                let (eq, unknown) =
+                    self.ctx.implicit_equation(ImplicitEquationKind::LaplaceState(idx));
+                let react = self.ctx.ins().fneg(derivative);
+                self.ctx.def_resist_residual(unknown, eq);
+                self.ctx.def_react_residual(react, eq);
+                derivative = unknown;
+            }
+            let term = self.ctx.ins().fmul(q, derivative);
+            y = self.ctx.ins().fadd(y, term);
+        }
+        if n == 0 {
+            return y;
+        }
+
+        // Normalized (monic) denominator coefficients a_bar_i = den[i] / a_n, i in 0..n.
+        let a_bar: Vec<Value> = (0..n).map(|i| self.ctx.ins().fdiv(den[i], a_n)).collect();
+
+        // c_i = rem[i] / a_n, i in 0..n (0 if out of range).
+        let c: Vec<Value> = (0..n)
+            .map(|i| {
+                let r_i = rem.get(i).copied().unwrap_or(F_ZERO);
+                self.ctx.ins().fdiv(r_i, a_n)
+            })
+            .collect();
+
+        // n state implicit equations, each an idt-style reactive/resistive residual pair.
+        let mut states = Vec::with_capacity(n);
+        for _ in 0..n {
+            let idx = self.ctx.intern.implicit_equations.len() as u32;
+            let state = self.ctx.implicit_equation(ImplicitEquationKind::LaplaceState(idx));
+            states.push(state);
+        }
+
+        for i in 0..n {
+            let (eq, _) = states[i];
+            let resist = if i + 1 < n {
+                // dx_i/dt = x_{i+1}  =>  resistive residual = -x_{i+1}
+                self.ctx.ins().fneg(states[i + 1].1)
+            } else {
+                // dx_{n-1}/dt = u - sum_j a_bar_j * x_j  =>  resistive residual = (sum) - u
+                let mut acc = F_ZERO;
+                for j in 0..n {
+                    let term = self.ctx.ins().fmul(a_bar[j], states[j].1);
+                    acc = self.ctx.ins().fadd(acc, term);
+                }
+                self.ctx.ins().fsub(acc, input)
+            };
+            self.ctx.def_resist_residual(resist, eq);
+            self.ctx.def_react_residual(states[i].1, eq);
+        }
+
+        // y += sum_i c_i * x_i
+        for i in 0..n {
+            let term = self.ctx.ins().fmul(c[i], states[i].1);
+            y = self.ctx.ins().fadd(y, term);
+        }
+        y
+    }
+
     fn lower_integral(&mut self, kind: IdtKind, args: &[ExprId]) -> Value {
         let (equation, val) = self.ctx.implicit_equation(ImplicitEquationKind::Idt(kind));
 
-        let mut enable_integral = self.ctx.use_param(ParamKind::EnableIntegration);
+        let integrating = self.ctx.use_param(ParamKind::EnableIntegration);
+        let mut enable_integral = integrating;
         if kind.has_assert() {
             enable_integral = self.lower_select_with(
                 enable_integral,
@@ -771,7 +1314,22 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 }
             } else {
                 let ic = if kind.has_ic() { ctx.lower_expr(args[1]) } else { F_ZERO };
-                [ctx.ctx.ins().fsub(val, ic), F_ZERO]
+                // While the analysis does not integrate, the unknown is the initial
+                // condition, and it is what the module stores as the integral: a simulator
+                // that takes the integral at the start of a transient from this evaluation
+                // then starts from the initial condition. A reset during the integration
+                // and the circular integrator store what they stored before.
+                let stored = if kind.has_modulus() {
+                    F_ZERO
+                } else if kind.has_assert() {
+                    let [stored] = ctx.lower_multi_select(integrating, |_, integrating| {
+                        [if integrating { F_ZERO } else { val }]
+                    });
+                    stored
+                } else {
+                    val
+                };
+                [ctx.ctx.ins().fsub(val, ic), stored]
             }
         });
 

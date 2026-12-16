@@ -135,6 +135,8 @@ impl Body {
                     let default_val = match db.var_data(var).ty {
                         Type::Real => Literal::Float(Ieee64::with_float(0.0)),
                         Type::Integer => Literal::Int(0),
+                        // the empty string (Verilog-AMS 2023, 3.3)
+                        Type::String => Literal::String("".into()),
                         _ => unreachable!("invalid var type (TODO arrays)"),
                     };
                     ctx.alloc_expr_desugared(Expr::Literal(default_val))
@@ -221,11 +223,12 @@ impl Body {
         let default = ctx.collect_opt_expr(ast.default());
         let mut entry_stmts = vec![ctx.alloc_stmt_desugared(Stmt::Expr(default))];
 
-        let bounds = ast
-            .constraints()
-            .filter_map(|constraint| {
-                let kind = constraint.kind()?;
-                let val = match constraint.val()? {
+        // A list of values, `from '{"a", "b"}`, is one constraint for every value of it.
+        let mut bounds = Vec::new();
+        for constraint in ast.constraints() {
+            let Some(kind) = constraint.kind() else { continue };
+            for val in constraint.vals() {
+                let val = match val {
                     ast::ConstraintValue::Val(val) => {
                         let val = ctx.collect_expr(val);
                         let stmt = ctx.alloc_stmt_desugared(Stmt::Expr(val));
@@ -249,9 +252,10 @@ impl Body {
                         })
                     }
                 };
-                Some(ParamConstraint { kind, val })
-            })
-            .collect();
+                bounds.push(ParamConstraint { kind, val });
+            }
+        }
+        let bounds: Arc<[ParamConstraint]> = bounds.into();
 
         body.entry_stmts = entry_stmts.into_boxed_slice();
 

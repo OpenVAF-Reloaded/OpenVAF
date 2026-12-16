@@ -1,0 +1,20 @@
+`include "disciplines.vams"
+
+// An array where a single value is expected: every statement is a type error.
+module array_assign(a, b);
+    inout a, b;
+    electrical a, b;
+    real x;
+    integer n;
+    analog begin
+        x = {1, 2};
+        x = {1.0, 2.0};
+        n = {1, 2};
+        x = {1, 2.0};
+        x = {{1, 2}, {3, 4}};
+        if ({1, 2})
+            x = 1;
+        $strobe("%d", {1, 2});
+        I(a, b) <+ x * V(a, b) + n;
+    end
+endmodule

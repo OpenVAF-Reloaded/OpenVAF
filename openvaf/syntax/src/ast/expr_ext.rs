@@ -74,9 +74,16 @@ impl ast::Expr {
                 } else {
                     f.value().into()
                 })),
-                LiteralKind::IntNumber(i) => {
-                    Some(ConstExprValue::Int(if negate { -i.value() } else { i.value() }))
-                }
+                LiteralKind::IntNumber(i) => Some(match i.value() {
+                    Some(int) => ConstExprValue::Int(if negate { -int } else { int }),
+                    // doesn't fit in i32 (Verilog-A `integer`'s width) -- still a valid real
+                    // constant, e.g. a laplace_nd coefficient too large to be a bit-select
+                    // index/bus width anyway (those consumers already reject a non-Int here).
+                    None => {
+                        let f = i.value_as_f64();
+                        ConstExprValue::Float((if negate { -f } else { f }).into())
+                    }
+                }),
                 _ => None,
             },
             _ => None,
@@ -307,16 +314,28 @@ impl ast::Literal {
     }
 }
 
+/// The text of a number without the underscores that may separate its digits
+/// (`1_000_000`, `236.123_763e-12`). Verilog-AMS 2023, A.8.7:
+/// `unsigned_number ::= decimal_digit { _ | decimal_digit }`. The lexer makes one token
+/// of such a number; the standard library does not parse the underscores.
+fn without_underscores(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.contains('_') {
+        src.replace('_', "").into()
+    } else {
+        src.into()
+    }
+}
+
 impl ast::StdRealNumber {
     pub fn value(&self) -> f64 {
-        let src = self.syntax.text();
+        let src = without_underscores(self.syntax.text());
         src.parse().unwrap()
     }
 }
 
 impl ast::SiRealNumber {
     pub fn value(&self) -> f64 {
-        let src = self.syntax.text();
+        let src = without_underscores(self.syntax.text());
         let (src, scale_char) = src.split_at(src.len() - 1);
         let exp = match scale_char {
             "T" => 12,
@@ -336,8 +355,23 @@ impl ast::SiRealNumber {
 }
 
 impl ast::IntNumber {
-    pub fn value(&self) -> i32 {
-        self.syntax.text().parse().unwrap()
+    /// Parses this integer literal's text as an `i32`, or `None` if it doesn't fit (e.g. a
+    /// literal like `6134876650875544`, larger than Verilog-A's 32-bit `integer` type can
+    /// hold) -- callers should fall back to `value_as_f64` in that case rather than treating
+    /// it as an error, since a bare digit-string with no `.`/exponent is still a perfectly
+    /// valid (if unusually spelled) real-number literal wherever a `real` is expected.
+    pub fn value(&self) -> Option<i32> {
+        without_underscores(self.syntax.text()).parse().ok()
+    }
+
+    /// Parses this integer literal's text as an `f64`. Always succeeds for any token the
+    /// lexer classified as `IntNumber` (a plain digit string is always valid float syntax,
+    /// and never exceeds f64's much larger range) -- the fallback for `value()` returning
+    /// `None`.
+    pub fn value_as_f64(&self) -> f64 {
+        without_underscores(self.syntax.text())
+            .parse()
+            .expect("IntNumber token must be valid float syntax too")
     }
 }
 
@@ -374,6 +408,11 @@ pub enum AsssigmentOp {
     /// a contribute (<+) stmt
     /// lhs must be a branch access (example `I(a,c) <+ V(a,c)/R;`)
     Contribute,
+
+    /// an indirect branch assignment stmt
+    /// lhs must be a branch access, rhs must be an equality expression
+    /// (example `V(out):V(pin,nin) == 0;`)
+    IndirectBranch,
 }
 
 impl ast::Assign {
@@ -382,6 +421,7 @@ impl ast::Assign {
             let bin_op = match c.kind() {
                 T![=] => AsssigmentOp::Eq,
                 T![<+] => AsssigmentOp::Contribute,
+                T![:] => AsssigmentOp::IndirectBranch,
                 _ => return None,
             };
             Some((c, bin_op))

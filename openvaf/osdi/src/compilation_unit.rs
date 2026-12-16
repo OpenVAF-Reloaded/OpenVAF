@@ -498,6 +498,20 @@ fn print_callback<'ll>(
                         2,
                         UNNAMED,
                     );
+                    // %c takes the character itself, promoted to int as C passes a
+                    // char to a variadic function, not its address in FMT_CHARS
+                    let scale_char = LLVMBuildLoad2(
+                        llbuilder,
+                        NonNull::from(cx.ty_char()).as_ptr(),
+                        scale_char,
+                        UNNAMED,
+                    );
+                    let scale_char = LLVMBuildZExt(
+                        llbuilder,
+                        scale_char,
+                        NonNull::from(cx.ty_int()).as_ptr(),
+                        UNNAMED,
+                    );
                     args.push(&*scale_char);
                 }
                 FmtArgKind::Other => args.push(&*val),

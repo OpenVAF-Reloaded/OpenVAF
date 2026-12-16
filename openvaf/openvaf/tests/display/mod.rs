@@ -23,13 +23,18 @@ module display_formats(in, out);
         k = (V(in) > 0.5) ? 6 : 0;
         $strobe("v: %b|%b|%b|%d", k, k + 1, -k - 1, k);
         $strobe("r: %g %.3f %e", V(in), V(in), V(in));
+        // engineering notation: no scale factor for 0 and 1 to 999, T above, a below
+        $strobe("e: %r|%r|%r|%r|%r|%r|%r|%r|%r|%r|%.2r",
+                0.0, 1.0, 999.0, 1e3, 4.7e-3, -2e-3, 1e-10, 3.3e12, 5e15, 1e-23, 4.7e3);
+        $strobe("w: %r|%.3r", V(in) * 1e-6, -V(in));
         $strobe("no arguments");
         I(out) <+ V(in);
     end
 endmodule
 "#;
 
-/// The integer formats, with `%b` among other arguments, for 0 and for a negative value
+/// The integer formats, with `%b` among other arguments, for 0 and for a negative value, and
+/// the engineering notation `%r` across and beyond the range of its scale factors
 pub fn formats() -> Result<()> {
     if stdx::IS_CI && cfg!(windows) {
         return Ok(());
@@ -66,6 +71,14 @@ pub fn formats() -> Result<()> {
             format!("v: 110|111|{}001|6\n", "1".repeat(29)),
             "r: 0.25 0.250 2.500000e-01\n".to_owned(),
             "r: 0.75 0.750 7.500000e-01\n".to_owned(),
+            // %r is %f of the scaled value followed by the scale factor (a space for none)
+            concat!(
+                "e: 0.000000 |1.000000 |999.000000 |1.000000k|4.700000m|-2.000000m|",
+                "100.000000p|3.300000T|5000.000000T|0.000010a|4.70k\n"
+            )
+            .to_owned(),
+            "w: 250.000000n|-250.000m\n".to_owned(),
+            "w: 750.000000n|-750.000m\n".to_owned(),
             "no arguments\n".to_owned(),
         ];
         for msg in &expected {
@@ -74,7 +87,7 @@ pub fn formats() -> Result<()> {
                 "compact={compact}: no message {msg:?} among {log:#?}"
             );
         }
-        // nothing but these six texts (a message may come once per evaluation)
+        // nothing but these texts (a message may come once per evaluation)
         for logged in &log {
             assert!(expected.contains(&logged.msg), "compact={compact}: unexpected {logged:?}");
         }

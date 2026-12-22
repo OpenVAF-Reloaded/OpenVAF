@@ -10,24 +10,23 @@
 
 # OpenVAF-reloaded
 
-OpenVAF is a Verilog-A compiler written by Pascal Kuthe. The compiler outputs a dynamic library whose functionality can be accessed via the OSDI API. The original compiler received no support since end of 2023. This fork of [the original repository](https://github.com/pascalkuthe/OpenVAF) was started by Árpád Bűrmen in early 2024. Since then several small bugs were fixed that prevented the use of OpenVAF for building SPICE3-equivalent device models.
+OpenVAF is a Verilog-A compiler written by Pascal Kuthe. The compiler outputs a dynamic library whose functionality can be accessed via the OSDI API. The original compiler received no support since end of 2023. This fork of [the original repository](https://github.com/pascalkuthe/OpenVAF) was started by Árpád Bűrmen in early 2024. Since then many bugs were fixed and many features were added. 
 
-To add new functionality to OpenVAF the OSDI interface has been modified. Consequently the current version of OSDI API is 0.5. OSDI API 0.5 differs from version 0.3 in the module descriptor. It also exports `OSDI_DESCRIPTOR_SIZE` which can be used to traverse the array of descriptors without relying on the definition of the `OsdiDescriptor` structure (i.e. size of the structure in the OSDI header file used by the simulator). New members are added after the first part of the descriptor which still complies with the OSDI 0.3 specification. Simulators that support only OSDI 0.3 can still use models exposing the newer OSDI API by applying some minor changes. 
+To add new functionality to OpenVAF the OSDI interface has been modified. The current version of OSDI API is 0.5. Version 0.5 differs from version 0.3 in the module descriptor. It also exports `OSDI_DESCRIPTOR_SIZE` which can be used to traverse the array of descriptors without relying on the definition of the `OsdiDescriptor` structure (i.e. size of the structure in the OSDI header file used by the simulator). New members are added after the first part of the descriptor which still complies with the OSDI 0.3 specification. Simulators that support only OSDI 0.3 can still use models exposing the newer OSDI API by applying some minor changes. 
 
-The last version of OpenVAF before the project was renamed to **OpenVAF-reloaded** and the binary was renamed to `openvaf-r` is tagged with `osdi_0.3`. The `master` branch includes several extensions of the compiler and exposes the OSDI 0.4 API in the generated models. 
-
-The next version of OSDI is 0.5. Work on it is ongoing in the `mb-experimental` branch where extensions developed by Meisam Bahadori are getting merged. 
+The last version of OpenVAF before the project was renamed to **OpenVAF-reloaded** and the binary was renamed to `openvaf-r` is tagged with `osdi_0.3`. The `master` branch includes several extensions of the compiler and exposes the OSDI 0.5 API in the generated models. The last version of OSDI 0.4 API is tagged `osdi_0.4_final`. 
 
 
 # OSDI 0.5
 
-OSDI 0.5 is the continuation of OSDI 0.4 with support for extensions developed by Meisam Bahadori. Just like in OSDI 0.4 new members are added to the module descriptor data structure after the members defined in the OSDI 0.4 specification. The descriptor (if cast to the declaration given in the OSDI 0.3 header file) remains compatible with OSDI 0.3 and should work just like before. Simulators using OSDI API 0.3 can be adapted to use version 0.5 by applying the following changes 
+OSDI 0.5 is the continuation of OSDI 0.4 with support for extensions developed by Meisam Bahadori and proper support for hidden state. Just like in OSDI 0.4 new members are added to the module descriptor data structure after the members defined in the OSDI 0.4 specification. The descriptor (if cast to the declaration given in the OSDI 0.3 header file) remains compatible with OSDI 0.3 and should work just like before. Simulators using OSDI API 0.3 can be adapted to use version 0.5 by applying the following changes 
 - allowing major.minor version >=0.5 beside 0.3, 
 - reading the `OSDI_DESCRIPTOR_SIZE` symbol of type `uint32` specifying the descriptor size, 
 - making sure the table of descriptors (pointed to by the `OSDI_DESCRIPTORS` symbol) is traversed in steps of size `OSDI_DESCRIPTOR_SIZE` instead of `sizeof(OsdiDescriptor)`, and
 - casting each descriptor to the structure declared in the OSDI header file, version 0.3. 
+Also note that the nature/discipline API changed during transition from OSDI 0.4 to 0.5. 
 
-This is the current state of OSDI 0.5 support
+This is the current state of OSDI support. 
 
 |Simulator|OSDI version supported|Comment|
 |---------------|------------|---------------------------------------------------------------|
@@ -36,8 +35,8 @@ This is the current state of OSDI 0.5 support
 |[Ngspice](https://ngspice.sourceforge.io/) >=48           |0.3-0.5     ||
 |[SPICE OPUS](https://www.spiceopus.si/) 3.0               |0.3         |                                                               |
 |[VACASK](https://codeberg.org/arpadbuermen/VACASK) 0.1.2  |0.3         |                                                               |
-|[VACASK](https://codeberg.org/arpadbuermen/VACASK) >=0.2  |0.4         |                                                               |
-|[VACASK](https://codeberg.org/arpadbuermen/VACASK) >0.3.3 |0.4 & 0.5         |                                                               |
+|[VACASK](https://codeberg.org/arpadbuermen/VACASK) 0.2 .. 0.3.4  |0.4         |                                                               |
+|[VACASK](https://codeberg.org/arpadbuermen/VACASK) >=0.4 |0.5         |                                                               |
 
 If you know of any other simulator supporting OSDI models generated by OpenVAF, let me know. 
 
@@ -54,7 +53,7 @@ Yes, binaries for 64-bit Linux and Windows are available [here](https://fides.fe
 openvaf-reloaded-<version>-<platform>
 ```
 
-The version name is generated with `git --describe`. The OpenVAF-reloaded that produces models with the OSDI API 0.3 is version `osdi_0.3`. Newer versions `osdi_0.4` and `osdi_0.5` produce models with OSDI API 0.4 and 0.5, respectively. 
+The version name is generated with `git describe`. The OpenVAF-reloaded that produces models with the OSDI API 0.3 is version `osdi_0.3`. Newer versions with `osdi_0.4` and `osdi_0.5` in their name produce models with OSDI API 0.4 and 0.5, respectively. 
 
 # Building OpenVAF-reloaded
 
@@ -287,7 +286,7 @@ cargo test --release --features llvm21
 
 By default only fast tests are run. To run all tests set the `RUN_SLOW_TESTS` variable to 1, e.g.
 ```bash
-RUN_SLOW_TESTS=1 cargo test
+RUN_SLOW_TESTS=1 cargo test --release --features llvm21
 ```
 
 ## Integration Tests
@@ -316,11 +315,25 @@ Unfortunately not all expected results are in .snap files. Some are hard-coded i
 
 Kudos to Pascal Kuthe for the great work he did. 
 
-Geoffrey Coram and Dietmar Warning are authors of several bugfixes included in OpenVAF-reloaded. 
+The following people contributed after OpenVAF was forked. 
 
-Kreijstal ported OpenVAF to LLVM 18. 
+Kreijstal ported OpenVAF to LLVM 18, added builds with the msys2 toolchain and on RISC-V (rv64), and updated the dependencies, which cleared the RUSTSEC security alerts. 
 
-Rob Taylor contributed CI improvements, MACOS support, and LLVM version support beyond LLVM 18. 
+Adrien Luitot set up the first CI workflow and made OpenVAF compile on macOS on ARM64. 
+
+Rob Taylor contributed CI improvements, macOS and ARM64 fixes, support for LLVM 19 to 21, and the VACASK device models as integration tests. 
+
+Torleif Skår added support for LLVM 22.1 and 23.1. 
+
+Tadej Mlinšek added the device flags to the OSDI descriptor, which tell the simulator about the features the model uses. 
+
+Meisam Bahadori contributed support for absdelay(), indirect branch assignments, vector ports, Laplace transforms, and hierarchy support via flattening. 
+
+Pepijn de Vos added support for WebAssembly. 
+
+Ananth Chellappa fixed Laplace filters, the derivatives of atan2(), hypot() and the real modulus, and many compiler crashes and hangs, added the -D NAME=VALUE macro definition, made idt(x, ic) keep its initial condition in a transient, and made source locations available for every instruction. 
+
+Geoffrey Coram, Dietmar Warning, Kreijstal, Harald Pretl, Jason Verley, Clyde Laforge, sai-v-ch, and Chris Daunt contributed bug fixes and cleanups. 
 
 
 # Copyright

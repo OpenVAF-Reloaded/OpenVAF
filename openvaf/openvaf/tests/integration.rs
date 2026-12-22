@@ -99,12 +99,15 @@ fn compiles(root_file: &Utf8Path, compact: bool) -> bool {
 }
 
 fn compile_opts(root_file: &Utf8Path, compact: bool) -> openvaf::Opts {
+    // A library stays loaded until the test process exits, and Windows does not let the linker
+    // overwrite a loaded library: the builds with and without -s go to different files.
+    let lib_file = root_file.with_extension(if compact { "osdi" } else { "full.osdi" });
     openvaf::Opts {
         defines: Vec::new(),
         codegen_opts: Vec::new(),
         lints: Vec::new(),
         input: root_file.to_path_buf(),
-        output: CompilationDestination::Path { lib_file: root_file.with_extension("osdi") },
+        output: CompilationDestination::Path { lib_file },
         include: Vec::new(),
         opt_lvl: LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
         target: Target::host_target().expect(

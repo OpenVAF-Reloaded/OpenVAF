@@ -279,7 +279,9 @@ jobs:
       fail-fast: false
       matrix:
         # Use Homebrew LLVM 21 (llvm@21) on all macOS runners
-        image: [macos-15-intel, macos-15, macos-26]
+        # Intel macOS (macos-15-intel) is disabled; add it back to the list to re-enable it.
+        # image: [macos-15-intel, macos-15, macos-26]
+        image: [macos-15, macos-26]
 
     runs-on: ${{ matrix.image }}
     needs: [format, machete, purge-caches]

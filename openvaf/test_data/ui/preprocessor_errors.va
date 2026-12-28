@@ -1,0 +1,16 @@
+// What the text of a macro cannot be: a macro that calls itself, and `endif and the other directives
+// of conditions and files.
+`include "disciplines.vams"
+`define A + 0 `A // error: macro '`A' was called recursively
+`define B `C
+`define C + 1 `B // error: macro '`B' was called recursively
+`define UNUSED `UNUSED
+`define FIN `endif // error: the compiler directive `endif is not supported in the text or an argument of a macro
+module preprocessor_errors(a, b);
+    inout a, b;
+    electrical a, b;
+    analog begin
+        I(a, b) <+ V(a, b) `A;
+        I(a, b) <+ V(a, b) `B;
+    end
+endmodule

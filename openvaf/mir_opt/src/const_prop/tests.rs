@@ -191,3 +191,46 @@ pub fn const_backward_edge() {
 
     check(raw, expect)
 }
+
+/// The derivative of `0.5 * (sinh(2.0 * v28) + v17)` by `v28`: the sum of `2.0 * cosh(...)`
+/// and the zero of the other term, times 0.5. A sum times a factor is the sum of the two
+/// products (`simplify::expand_add_over_mul`). Their product was taken for it, which is zero
+/// here: the value was a constant zero, and the matrix had no entry for `v28`.
+#[test]
+pub fn sum_with_zero_times_factor() {
+    let raw = r##"
+        function %bar(v17, v28, v30) {
+            v3 = fconst 0.0
+            v11 = fconst 0x1.0000000000000p1
+            v16 = fconst 0x1.0000000000000p-1
+        block0:
+            v21 = fmul v11, v28
+            v36 = cosh v21
+            v37 = fmul v11, v36
+            v39 = fadd v37, v3
+            v41 = fmul v39, v16
+            v43 = fadd v3, v41
+            v62 = fmul v30, v43
+            v49 = optbarrier v62
+        }
+    "##;
+
+    let expect = expect![[r#"
+        function %bar(v17, v28, v30) {
+            v3 = fconst 0.0
+            v11 = fconst 0x1.0000000000000p1
+            v16 = fconst 0x1.0000000000000p-1
+        block0:
+            v21 = fmul v11, v28
+            v36 = cosh v21
+            v37 = fmul v11, v36
+            v39 = fadd v37, v3
+            v41 = fmul v39, v16
+            v43 = fadd v3, v41
+            v62 = fmul v30, v43
+            v49 = optbarrier v62
+        }
+    "#]];
+
+    check(raw, expect)
+}

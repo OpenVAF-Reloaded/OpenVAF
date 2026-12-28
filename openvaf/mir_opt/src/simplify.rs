@@ -416,7 +416,8 @@ impl<'a, FP: Arithmetic, M: Fn(Value, &Function) -> Value> SimplifyCtx<'a, FP, M
             if (lhs_ == lhs && rhs_ == rhs) || (lhs_ == rhs && rhs_ == lhs) {
                 return Some(val);
             }
-            self.simplify_mul_inst::<A>(lhs_, rhs_)
+            // The result is the sum of the two products, where that is a value that exists.
+            self.simplify_add_inst::<A>(lhs_, rhs_)
         } else {
             None
         }

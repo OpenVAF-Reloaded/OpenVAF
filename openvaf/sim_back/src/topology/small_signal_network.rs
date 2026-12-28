@@ -310,6 +310,10 @@ impl Builder<'_> {
         let mut nodes =
             IndexMap::with_capacity_and_hasher(32, BuildHasherDefault::<FxHasher>::default());
         let mut candidates = Vec::new();
+        // What the branches between two nodes whose potential is read nowhere add to the
+        // Kirchhoff law of their nodes: the flows of a source of current, and `None` for a
+        // branch that is, or can be, a source of potential, whose flow is an unknown
+        let mut others: Vec<(Node, Option<[Value; 2]>)> = Vec::new();
         for (_, (&branch, contributes)) in self.topology.branches() {
             let (hi, lo) = branch.nodes(self.db);
             let is_current_src = contributes.is_voltage_src == FALSE;
@@ -345,6 +349,11 @@ impl Builder<'_> {
                 } else {
                     register_node(hi, is_current_src);
                 }
+            } else if let Some(lo) = lo {
+                let flows = is_current_src
+                    .then_some([contributes.current_src.resist, contributes.current_src.react]);
+                others.push((hi, flows));
+                others.push((lo, flows));
             }
             if let Some(flow) = flow.filter(|_| is_current_src) {
                 let resist = if contributes.current_src.resist == F_ZERO {
@@ -360,6 +369,26 @@ impl Builder<'_> {
                 if !resist.is_empty() || !react.is_empty() {
                     candidates.push(Candidate { kind: CandidateKind::Flow { flow }, resist, react })
                 }
+            }
+        }
+        // A node is at zero in the large signal analysis if its Kirchhoff law is a flow that is
+        // linear in its potential and, beside that, flows that are at zero themselves. The law
+        // has the flows of every branch at the node. Those of a branch to another node whose
+        // potential is read nowhere are part of it as well (`I(a, q) <+ 1m;` beside
+        // `I(q) <+ 2.0 * V(q);`), and a node of a branch that can be a source of potential
+        // (`V(q, s) <+ 0;`) has a flow that is an unknown: it is no candidate.
+        for (node, flows) in others {
+            let Some((candidate, valid)) = nodes.get_mut(&node) else { continue };
+            match flows {
+                Some([resist, react]) => {
+                    if resist != F_ZERO {
+                        candidate.resist.push(resist);
+                    }
+                    if react != F_ZERO {
+                        candidate.react.push(react);
+                    }
+                }
+                None => *valid = false,
             }
         }
         candidates.extend(nodes.into_values().filter_map(|(candidate, mut valid)| {

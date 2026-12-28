@@ -1,5 +1,5 @@
 use ahash::AHashSet;
-use hir::{CompilationDB, Node, Type, Variable};
+use hir::{BranchWrite, CompilationDB, Node, Type, Variable};
 use mir::builder::{InsertBuilder, InstBuilder};
 use mir::{
     Block, DataFlowGraph, FuncRef, Inst, Opcode, SourceLoc, Value, FALSE, F_ZERO, INFINITY, TRUE,
@@ -199,6 +199,13 @@ impl<'a, 'c> LoweringCtx<'a, 'c> {
         func_ref
     }
 
+    /// Whether a contribution to the branch, of a potential or of a flow, was lowered
+    pub fn contributes_to(&self, dst: BranchWrite) -> bool {
+        [true, false].into_iter().any(|voltage_src| {
+            self.get_place(PlaceKind::Contribute { dst, reactive: false, voltage_src }).is_some()
+        })
+    }
+
     pub fn node(&self, node: Node) -> Option<Node> {
         if node.is_gnd(self.db) {
             None
@@ -221,12 +228,24 @@ impl<'a, 'c> LoweringCtx<'a, 'c> {
                 let lo = self.use_param(kind(lo, None));
                 self.func.ins().fneg(lo)
             }
-            // TODO refactor to nice if let binding when stable
             (Some(hi), Some(lo)) => {
-                if let Some(inverted) = self.get_param(kind(lo, Some(hi))) {
+                let forward = kind(hi, Some(lo));
+                let reverse = kind(lo, Some(hi));
+                // "There shall be at most one unnamed branch between any two nets"
+                // (Verilog-AMS 2023, 3.12): its flow has one direction, that of the first
+                // contribution to the branch or of the first probe of the flow, whichever
+                // comes first, and a probe in the other direction is the negative of it.
+                // A source of potential makes no parameter for its flow, so the branch is
+                // asked for its contributions as well.
+                let reversed = self.get_param(reverse).is_some()
+                    || (matches!(reverse, ParamKind::Current(_))
+                        && self.get_param(forward).is_none()
+                        && self.contributes_to(BranchWrite::Unnamed { hi: lo, lo: Some(hi) }));
+                if reversed {
+                    let inverted = self.use_param(reverse);
                     self.func.ins().fneg(inverted)
                 } else {
-                    self.use_param(kind(hi, Some(lo)))
+                    self.use_param(forward)
                 }
             }
             (None, None) => F_ZERO,

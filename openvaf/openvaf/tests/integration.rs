@@ -18,6 +18,7 @@ use crate::mock_sim::{MockSimulation, ALPHA};
 
 mod ddt;
 mod display;
+mod flow_probe;
 mod jacobian_const;
 mod laplace;
 mod load;
@@ -1333,6 +1334,7 @@ harness! {
         Test::new("string_param_range", &string_param_range_test),
         Test::new("unsupported_in_equations", &unsupported_in_equations_test),
         Test::new("indirect_opamp", &indirect_opamp_test),
+        Test::new("flow_probe_reversed", &flow_probe::reversed),
         Test::new("step_events", &step_events_test),
         Test::new("ceil_hypot", &math::ceil_hypot),
         Test::new("clog2", &math::clog2),

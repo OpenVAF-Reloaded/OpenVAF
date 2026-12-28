@@ -293,14 +293,19 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 (lo, None)
             }
             (Some(hi), Some(lo)) => {
-                let negate_known = self
-                    .ctx
-                    .get_place(PlaceKind::Contribute {
-                        dst: BranchWrite::Unnamed { hi: lo, lo: Some(hi) },
-                        reactive: false,
-                        voltage_src,
-                    })
-                    .is_some();
+                // The unnamed branch between two nets is one branch, with the direction of
+                // its first contribution or of the first probe of its flow (see
+                // `LoweringCtx::nodes`). The branch from lo to hi is that branch where it
+                // has a contribution already, or where it has none in either direction and
+                // its flow was read from lo to hi: a contribution from hi to lo is the
+                // negative one from lo to hi.
+                let forward = BranchWrite::Unnamed { hi, lo: Some(lo) };
+                let reverse = BranchWrite::Unnamed { hi: lo, lo: Some(hi) };
+                let flow = |hi, lo| ParamKind::Current(CurrentKind::Unnamed { hi, lo: Some(lo) });
+                let negate_known = self.ctx.contributes_to(reverse)
+                    || (!self.ctx.contributes_to(forward)
+                        && self.ctx.get_param(flow(lo, hi)).is_some()
+                        && self.ctx.get_param(flow(hi, lo)).is_none());
                 if negate_known {
                     *negate = true;
                     (lo, Some(hi))

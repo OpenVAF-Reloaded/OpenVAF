@@ -425,6 +425,57 @@ fn comment_in_macro() {
     );
 }
 
+/// A comment to the end of the line that ends the text: a file without a newline at its
+/// end, or the text of a macro that is read again.
+///
+/// Before, the lexer did not come back from such a text: the comment was read on behind the
+/// end, which has no character to go on with.
+#[test]
+fn line_comment_at_the_end() {
+    check_lexing(
+        "endmodule // the end",
+        expect![[r#"
+            Token { kind: SimpleIdent, len: 9 }
+            "endmodule"
+            Token { kind: Whitespace, len: 1 }
+            " "
+            Token { kind: LineComment, len: 10 }
+            "// the end"
+        "#]],
+    );
+    check_lexing(
+        "//",
+        expect![[r#"
+            Token { kind: LineComment, len: 2 }
+            "//"
+        "#]],
+    );
+    // a backslash that no line follows is a part of the comment
+    check_lexing(
+        "x // y\\",
+        expect![[r#"
+            Token { kind: SimpleIdent, len: 1 }
+            "x"
+            Token { kind: Whitespace, len: 1 }
+            " "
+            Token { kind: LineComment, len: 5 }
+            "// y\\"
+        "#]],
+    );
+    // a character 0 in a comment is not the end of the text
+    check_lexing(
+        "// a\0b\nx",
+        expect![[r#"
+            Token { kind: LineComment, len: 6 }
+            "// a\0b"
+            Token { kind: Whitespace, len: 1 }
+            "\n"
+            Token { kind: SimpleIdent, len: 1 }
+            "x"
+        "#]],
+    );
+}
+
 #[test]
 fn array() {
     check_lexing(

@@ -122,3 +122,40 @@ fn phi() {
         &[(b1, v4)]
     );
 }
+
+/// The users of a value in postorder: an instruction comes after everything that uses its
+/// result. Here a user of the value uses another user of it (`(v + v) + v`), and the list
+/// of the uses of `v` has the outer sum first.
+#[test]
+fn uses_postorder() {
+    let mut dfg = DataFlowGraph::new();
+    let v = dfg.make_param(0u32.into());
+    let mut inst = |dfg: &mut DataFlowGraph, data| {
+        let inst = dfg.make_inst(data);
+        dfg.make_inst_results(inst);
+        (inst, dfg.first_result(inst))
+    };
+    let binary = |opcode, lhs, rhs| InstructionData::Binary { opcode, args: [lhs, rhs] };
+
+    // inner = v + v; outer = inner + v; scaled = 2*v (as v*v here); last = outer - scaled
+    let (inner, inner_val) = inst(&mut dfg, binary(Opcode::Fadd, v, v));
+    let (outer, outer_val) = inst(&mut dfg, binary(Opcode::Fadd, inner_val, v));
+    let (scaled, scaled_val) = inst(&mut dfg, binary(Opcode::Fmul, v, v));
+    let (last, last_val) = inst(&mut dfg, binary(Opcode::Fsub, outer_val, scaled_val));
+    let (end, _) =
+        inst(&mut dfg, InstructionData::Unary { opcode: Opcode::OptBarrier, arg: last_val });
+
+    let parts = (bitset::BitSet::new_empty(dfg.num_insts()), Vec::new());
+    let order: Vec<Inst> = dfg.uses_postorder_with(v, parts, |_| true).collect();
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [inner, outer, scaled, last, end], "every user once");
+
+    let pos = |inst: Inst| order.iter().position(|&it| it == inst).unwrap();
+    for &inst in &order {
+        for use_ in dfg.inst_uses(inst) {
+            let user = dfg.use_to_operand(use_).0;
+            assert!(pos(user) < pos(inst), "{user} uses {inst} and comes after it: {order:?}");
+        }
+    }
+}

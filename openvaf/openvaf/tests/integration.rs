@@ -16,6 +16,7 @@ use crate::load::{
 };
 use crate::mock_sim::{MockSimulation, ALPHA};
 
+mod ddt;
 mod display;
 mod jacobian_const;
 mod laplace;
@@ -1341,6 +1342,7 @@ harness! {
         Test::new("bitwise_negation", &math::bitwise_negation),
         Test::new("shift_right_constant", &math::shift_right_constant),
         Test::new("shift_out_of_range", &math::shift_out_of_range),
+        Test::new("ddt_value_used_twice", &ddt::value_used_twice),
         Test::new("slew", &slew_test),
         Test::new("last_crossing", &last_crossing_test),
         Test::new("transition", &transition_test),

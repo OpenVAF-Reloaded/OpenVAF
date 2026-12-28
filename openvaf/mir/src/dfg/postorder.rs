@@ -23,10 +23,17 @@ pub type PostorderParts<'a> = (BitSet<Inst>, Vec<(Inst, InstUseIter<'a>)>);
 ///
 /// A Postorder traversal of this graph is `D B C A` or `D C B A`
 ///
+/// The traversal starts from the users of one or more values (`populate`). A user of such
+/// a value can use another user of it: in `(v + v) + v` the outer sum uses `v` and the
+/// inner sum. The starts are therefore taken one after the other, each when everything
+/// that the starts before it reach is done: a start that an earlier start reaches is
+/// visited from there, after its own users, like any other instruction.
 pub struct Postorder<'a, F> {
     dfg: &'a DataFlowGraph,
     pub visited: BitSet<Inst>,
     pub visit_stack: Vec<(Inst, InstUseIter<'a>)>,
+    /// The starts that are not traversed yet.
+    roots: Vec<Inst>,
     descend: F,
 }
 
@@ -36,6 +43,7 @@ impl<'a, F: FnMut(Inst) -> bool> Postorder<'a, F> {
             dfg,
             visited: BitSet::new_empty(dfg.num_insts()),
             visit_stack: Vec::new(),
+            roots: Vec::new(),
             descend,
         }
     }
@@ -46,22 +54,35 @@ impl<'a, F: FnMut(Inst) -> bool> Postorder<'a, F> {
 
     pub fn from_parts(dfg: &'a DataFlowGraph, mut parts: PostorderParts<'a>, descend: F) -> Self {
         parts.0.ensure(dfg.num_insts());
-        Postorder { dfg, visited: parts.0, visit_stack: parts.1, descend }
+        Postorder { dfg, visited: parts.0, visit_stack: parts.1, roots: Vec::new(), descend }
     }
 
+    /// Adds the users of `val` to the starts of the traversal.
     pub fn populate(&mut self, val: Value) {
         for use_ in self.dfg.uses(val) {
-            self.transverse_use(use_)
+            self.roots.push(self.dfg.use_to_operand(use_).0)
         }
     }
 
     pub fn clear(&mut self) {
         self.visited.clear();
+        self.roots.clear();
     }
 
+    /// Descends from the instruction on top of the stack until that is one whose users are
+    /// all done. With an empty stack the next start that was not visited yet is taken.
     pub fn traverse_successor(&mut self) {
-        while let Some(use_) = self.visit_stack.last_mut().and_then(|(_, iter)| iter.next()) {
-            self.transverse_use(use_);
+        loop {
+            while let Some(use_) = self.visit_stack.last_mut().and_then(|(_, iter)| iter.next()) {
+                self.transverse_use(use_);
+            }
+            if !self.visit_stack.is_empty() {
+                break;
+            }
+            match self.roots.pop() {
+                Some(root) => self.transverse_inst(root),
+                None => break,
+            }
         }
     }
 

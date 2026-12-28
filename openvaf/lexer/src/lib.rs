@@ -263,6 +263,10 @@ impl Cursor<'_> {
             match self.first() {
                 '\n' => break,
                 '\\' if self.second() == '\n' => break,
+                // the comment ends the text: a file without a newline at its end. From
+                // here on `first()` is the character that stands for the end, and nothing
+                // is left to go on with
+                _ if self.is_eof() => break,
                 _ => self.bump(),
             };
         }

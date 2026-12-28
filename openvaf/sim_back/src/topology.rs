@@ -102,6 +102,18 @@ impl ContributeKind {
             | ContributeKind::ImplicitEquation { is_reactive, .. } => is_reactive,
         }
     }
+
+    /// The part with the time derivative of the same branch or equation
+    fn reactive(self) -> ContributeKind {
+        match self {
+            ContributeKind::Branch { id, is_voltage_src, .. } => {
+                ContributeKind::Branch { id, is_voltage_src, is_reactive: true }
+            }
+            ContributeKind::ImplicitEquation { equation, .. } => {
+                ContributeKind::ImplicitEquation { equation, is_reactive: true }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

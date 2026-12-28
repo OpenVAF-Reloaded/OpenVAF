@@ -223,6 +223,10 @@ impl BodyLoweringCtx<'_, '_, '_> {
             args.next();
             args.next();
         }
+        // The arguments of a function are the same places for every call of it, and an
+        // argument can hold a call of the same function: the values of these arguments are
+        // computed before the first of them is put in its place.
+        let mut inits = Vec::new();
         for (arg, expr) in args.clone() {
             let init = if arg.is_input(self.ctx.db) {
                 self.lower_expr(*expr)
@@ -234,6 +238,9 @@ impl BodyLoweringCtx<'_, '_, '_> {
                 }
             };
 
+            inits.push((arg, init));
+        }
+        for (arg, init) in inits {
             self.ctx.def_place(PlaceKind::FunctionArg(arg), init);
         }
 

@@ -51,7 +51,28 @@ impl Diagnostic for PreprocessorDiagnostic {
                     message: "macro not defined here".to_owned(),
                 }])
             }
-            PreprocessorDiagnostic::MacroRecursion { .. } => todo!(),
+            PreprocessorDiagnostic::MacroRecursion { span, .. } => {
+                let span = span.to_file_span(&sm);
+
+                Report::error().with_labels(vec![Label {
+                    style: LabelStyle::Primary,
+                    file_id: span.file,
+                    range: span.range.into(),
+                    message: "the text of the macro calls the macro again".to_owned(),
+                }])
+            }
+            PreprocessorDiagnostic::IncludeTooDeep { span, .. } => {
+                let span = span.to_file_span(&sm);
+
+                Report::error()
+                    .with_labels(vec![Label {
+                        style: LabelStyle::Primary,
+                        file_id: span.file,
+                        range: span.range.into(),
+                        message: "this file is not read".to_owned(),
+                    }])
+                    .with_notes(vec!["help: does a file include itself?".to_owned()])
+            }
             PreprocessorDiagnostic::UnsupportedCompDir { span, .. } => {
                 let span = span.to_file_span(&sm);
 
@@ -60,6 +81,16 @@ impl Diagnostic for PreprocessorDiagnostic {
                     file_id: span.file,
                     range: span.range.into(),
                     message: "directive ignored".to_owned(),
+                }])
+            }
+            PreprocessorDiagnostic::DirectiveInMacro { span, .. } => {
+                let span = span.to_file_span(&sm);
+
+                Report::error().with_labels(vec![Label {
+                    style: LabelStyle::Primary,
+                    file_id: span.file,
+                    range: span.range.into(),
+                    message: "not supported here".to_owned(),
                 }])
             }
             PreprocessorDiagnostic::FileNotFound { span, .. } => {

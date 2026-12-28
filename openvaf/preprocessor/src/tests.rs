@@ -217,3 +217,90 @@ fn source_map_triple_replacement() {
         "source_map_triple_replacement",
     )
 }
+
+/// The messages of the preprocessor for `src`
+fn diagnostics(src: &str) -> Vec<String> {
+    let sources = TestSourceProvider::new(vec![]);
+    let file =
+        sources.vfs.borrow_mut().add_virt_file("/macro_expansion_test.va", src.to_owned().into());
+    preprocess(&sources, file).diagnostics.iter().map(|diagnostic| diagnostic.to_string()).collect()
+}
+
+/// The text of a macro is not read for directives. `ifdef, `else, `elsif, `endif, `include,
+/// `undef and `resetall are an error where the macro is defined, once for each.
+#[test]
+fn directive_in_macro() {
+    assert_eq!(
+        diagnostics(
+            "`define FIN `endif\n`define COND `ifdef FIN a `else b `endif\n`define INC(x) x `include \"constants.vams\" x\n`define UN `undef FIN\n`define ALT `elsif FIN\nlast\n"
+        ),
+        [
+            "the compiler directive `endif is not supported in the text or an argument of a macro",
+            "the compiler directive `ifdef is not supported in the text or an argument of a macro",
+            "the compiler directive `else is not supported in the text or an argument of a macro",
+            "the compiler directive `endif is not supported in the text or an argument of a macro",
+            "the compiler directive `include is not supported in the text or an argument of a macro",
+            "the compiler directive `undef is not supported in the text or an argument of a macro",
+            "the compiler directive `elsif is not supported in the text or an argument of a macro",
+        ]
+    );
+    // in an argument of the call of a macro as well
+    assert_eq!(
+        diagnostics("`define ID(x) x\n`define USE `ID(`endif)\nlast\n"),
+        ["the compiler directive `endif is not supported in the text or an argument of a macro"]
+    );
+}
+
+/// A macro whose text calls the macro again, itself or by way of other macros, is an error
+/// where it is used, and the call gives no text.
+#[test]
+fn macro_recursion() {
+    assert_eq!(
+        diagnostics("`define A x `A y\nfirst `A last\n"),
+        ["macro '`A' was called recursively"]
+    );
+    assert_eq!(
+        diagnostics("`define A (`B)\n`define B (`C + 1)\n`define C `A\nfirst `B last\n"),
+        ["macro '`B' was called recursively"]
+    );
+    // in an argument of a call in its own text
+    assert_eq!(
+        diagnostics("`define ID(x) x\n`define F(x) `ID(`F(x))\n`F(1)\n"),
+        ["macro '`F' was called recursively"]
+    );
+    // defined, and not used
+    assert_eq!(diagnostics("`define A `A\nlast\n"), [] as [String; 0]);
+
+    // no recursion: a macro in an argument of its own call, and a macro that the text of
+    // another calls twice
+    assert_eq!(
+        diagnostics(
+            "`define MAX(a,b) ((a) > (b) ? (a) : (b))\n`MAX(`MAX(1, 2), `MAX(3, `MAX(4, 5)))\n"
+        ),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        diagnostics(
+            "`define ONE 1\n`define TWO (`ONE + `ONE)\n`define FOUR (`TWO + `TWO)\n`FOUR `FOUR\n"
+        ),
+        [] as [String; 0]
+    );
+}
+
+/// Files that include one another are read 100 deep. A file that includes itself reaches
+/// the limit.
+#[test]
+fn include_depth() {
+    let sources = TestSourceProvider::new(vec![]);
+    let file = sources
+        .vfs
+        .borrow_mut()
+        .add_virt_file("/self.va", "first\n`include \"self.va\"\nlast\n".to_owned().into());
+    let Preprocess { ts, diagnostics, .. } = preprocess(&sources, file);
+    let messages: Vec<String> =
+        diagnostics.iter().map(|diagnostic| diagnostic.to_string()).collect();
+    assert_eq!(messages, ["files are included more than 100 deep"]);
+    // the file itself and 100 times as an included file: "first" and "last" of each
+    let identifiers = ts.iter().filter(|token| format!("{:?}", token.kind) == "IDENT").count();
+    assert_eq!(identifiers, 202);
+}

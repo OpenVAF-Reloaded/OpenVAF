@@ -1,0 +1,18 @@
+error: the compiler directive `endif is not supported in the text or an argument of a macro
+  --> /preprocessor_errors.va:8:13
+  |
+8 | `define FIN `endif // error: the compiler directive `endif is not supported in the text or an argument of a macro
+  |             ^^^^^^ not supported here
+
+error: macro '`A' was called recursively
+  --> /preprocessor_errors.va:4:15
+  |
+4 | `define A + 0 `A // error: macro '`A' was called recursively
+  |               ^^ the text of the macro calls the macro again
+
+error: macro '`B' was called recursively
+  --> /preprocessor_errors.va:6:15
+  |
+6 | `define C + 1 `B // error: macro '`B' was called recursively
+  |               ^^ the text of the macro calls the macro again
+

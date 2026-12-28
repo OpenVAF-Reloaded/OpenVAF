@@ -1,0 +1,8 @@
+error: files are included more than 100 deep
+  --> /include_self.va:2:1
+  |
+2 | `include "include_self.va" // error: files are included more than 100 deep
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ this file is not read
+  |
+  = help: does a file include itself?
+

@@ -1,0 +1,2 @@
+// A file that includes itself is read 100 deep.
+`include "include_self.va" // error: files are included more than 100 deep

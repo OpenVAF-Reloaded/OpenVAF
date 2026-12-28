@@ -26,7 +26,14 @@ pub(crate) struct Processor<'a> {
     arena: &'a ScopedTextArea,
     macros: AHashMap<&'a str, Macro<'a>>,
     include_dirs: Arc<[VfsPath]>,
+    /// The macros whose text is being read, the outermost first
+    active_macros: Vec<&'a str>,
+    /// How many files deep the file that is being read is included
+    include_depth: u32,
 }
+
+/// How deep files may include one another. A file that includes itself reaches any limit.
+pub(crate) const MAX_INCLUDE_DEPTH: u32 = 100;
 
 impl<'a> Processor<'a> {
     pub fn new(
@@ -54,6 +61,8 @@ impl<'a> Processor<'a> {
             arena: storage,
             sources,
             include_dirs: sources.include_dirs(root_file),
+            active_macros: Vec::new(),
+            include_depth: 0,
         };
         Ok(res)
     }
@@ -131,6 +140,11 @@ impl<'a> Processor<'a> {
             }
         };
         let (src, file) = found.ok_or((FileReadError::Io(io::ErrorKind::NotFound), None))?;
+        if self.include_depth == MAX_INCLUDE_DEPTH {
+            // Without a limit a file that includes itself is read until the stack is full
+            errors.push(PreprocessorDiagnostic::IncludeTooDeep { limit: MAX_INCLUDE_DEPTH, span });
+            return Ok(());
+        }
         let src = self.arena.ensure(src);
         let workdir = self.sources.file_path(file).parent().unwrap();
 
@@ -139,7 +153,9 @@ impl<'a> Processor<'a> {
             .add_ctx(FileSpan { file, range: TextRange::up_to(TextSize::of(src)) }, span);
 
         let parser = Parser::new(src, ctx, workdir, dst, errors);
+        self.include_depth += 1;
         self.process_file(parser, errors);
+        self.include_depth -= 1;
 
         Ok(())
     }
@@ -185,8 +201,13 @@ impl<'a> Processor<'a> {
         dst: &mut Vec<Token>,
         errors: &mut Diagnostics,
     ) {
-        // TODO track recursion
-        //
+        // A macro whose text calls the macro again, itself or by way of another macro, has
+        // no end: the call is an error and gives no text
+        if self.active_macros.contains(&call.name) {
+            errors
+                .push(PreprocessorDiagnostic::MacroRecursion { name: call.name.to_owned(), span });
+            return;
+        }
         let parent_ctx_span = self.source_map.ctx_data(span.ctx).decl.range.start();
         if let Some(def) = self.macros.get(&call.name).cloned() {
             let new_args: TiVec<_, _> = call
@@ -205,10 +226,13 @@ impl<'a> Processor<'a> {
 
             if new_args.len() == def.arg_cnt || def.arg_cnt == 0 {
                 let ctx = self.source_map.add_ctx(def.span.to_file_span(&self.source_map), span);
+                // the arguments are read above: `MAX(`MAX(a, b), c) is no recursion
+                self.active_macros.push(call.name);
                 for ParsedToken { kind, range } in &def.body {
                     let span = CtxSpan { range: range - def.span.range.start(), ctx };
                     self.process_macro_token(kind, span, &new_args, dst, errors)
                 }
+                self.active_macros.pop();
                 if new_args.len() > def.arg_cnt {
                     // macro definition has no arguments, but some were parsed as part of the call
                     // so put the arguments back

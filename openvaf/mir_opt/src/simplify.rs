@@ -3,7 +3,7 @@ use std::mem::swap;
 
 use mir::{
     Function, Inst, InstructionData, Opcode, PhiNode, Value, ValueDef, F_N_ONE, F_ONE, F_TEN,
-    F_TWO, F_ZERO, N_ONE, ONE, ZERO,
+    F_ZERO, N_ONE, ONE, ZERO,
 };
 
 use crate::const_eval::{eval_binary, eval_unary};
@@ -103,21 +103,9 @@ impl<'a, FP: Arithmetic, M: Fn(Value, &Function) -> Value> SimplifyCtx<'a, FP, M
             | Opcode::Clog2 => return None,
             Opcode::IBcast => Opcode::BIcast,
             Opcode::FBcast => Opcode::BFcast,
-            Opcode::Sqrt => {
-                if let Some([x, y]) = self.as_binary(arg, Opcode::Fmul) {
-                    if x == y {
-                        return Some(x);
-                    }
-                }
-
-                if let Some([x, y]) = self.as_binary(arg, Opcode::Pow) {
-                    if y == F_TWO {
-                        return Some(x);
-                    }
-                }
-
-                return None;
-            }
+            // The root of a square is the absolute value: `sqrt(x * x)` and
+            // `sqrt(pow(x, 2.0))` are `-x` where `x` is negative.
+            Opcode::Sqrt => return None,
             Opcode::Exp => Opcode::Ln,
             Opcode::Ln => Opcode::Exp,
             Opcode::Expm1 => Opcode::Ln1p,
@@ -144,14 +132,16 @@ impl<'a, FP: Arithmetic, M: Fn(Value, &Function) -> Value> SimplifyCtx<'a, FP, M
             Opcode::Sin => Opcode::Asin,
             Opcode::Cos => Opcode::Acos,
             Opcode::Tan => Opcode::Atan,
-            Opcode::Asin => Opcode::Sin,
-            Opcode::Acos => Opcode::Cos,
-            Opcode::Atan => Opcode::Tan,
+            // An inverse function gives back the argument only where the function takes no
+            // value twice: `asin(sin(x))` is `x` between a quarter of a turn to either side
+            // only (`asin(sin(3.0))` is 0.1416), `acos(cos(x))` is `-x` between minus half a
+            // turn and zero, `acosh(cosh(x))` is `-x` for every negative `x`, and
+            // `atan(tan(x))` is `x` less a number of half turns.
+            Opcode::Asin | Opcode::Acos | Opcode::Atan | Opcode::Acosh => return None,
             Opcode::Sinh => Opcode::Asinh,
             Opcode::Cosh => Opcode::Acosh,
             Opcode::Tanh => Opcode::Atanh,
             Opcode::Asinh => Opcode::Sinh,
-            Opcode::Acosh => Opcode::Cosh,
             Opcode::Atanh => Opcode::Tanh,
             _ => unreachable!(""),
         };
@@ -632,5 +622,68 @@ impl<'a, FP: Arithmetic, M: Fn(Value, &Function) -> Value> SimplifyCtx<'a, FP, M
         let res = f(self);
         self.max_recurse += 1;
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mir::{Opcode, Value};
+    use mir_reader::parse_function;
+
+    use super::SimplifyCtx;
+
+    /// `sqrt(v20 * v20)` and `sqrt(pow(v20, 2.0))` are the absolute value of `v20`, not `v20`
+    #[test]
+    fn root_of_square() {
+        let raw = r##"
+            function %bar(v20) {
+                v11 = fconst 0x1.0000000000000p1
+            block0:
+                v21 = fmul v20, v20
+                v22 = pow v20, v11
+            }
+        "##;
+        let (mut func, _) = parse_function(raw).unwrap();
+        let mut ctx = SimplifyCtx::<f64, _>::new(&mut func, |val, _| val);
+        let roots = [21u32, 22].map(|square| ctx.simplify_unary_op(Opcode::Sqrt, square.into()));
+        assert_eq!(roots, [None, None]);
+    }
+
+    /// `sin(asin(x))` and `asinh(sinh(x))` are `x` wherever both functions are defined.
+    /// `asin(sin(x))`, `acos(cos(x))`, `atan(tan(x))` and `acosh(cosh(x))` are `x` on a part
+    /// of the domain only.
+    #[test]
+    fn function_of_inverse() {
+        use Opcode::*;
+        let pairs = [
+            (Asin, Sin, false),
+            (Acos, Cos, false),
+            (Atan, Tan, false),
+            (Acosh, Cosh, false),
+            (Sin, Asin, true),
+            (Cos, Acos, true),
+            (Tan, Atan, true),
+            (Cosh, Acosh, true),
+            (Sinh, Asinh, true),
+            (Asinh, Sinh, true),
+            (Tanh, Atanh, true),
+            (Atanh, Tanh, true),
+            (Exp, Ln, true),
+            (Ln, Exp, true),
+            (Expm1, Ln1p, true),
+            (Ln1p, Expm1, true),
+        ];
+        let mut wrong = Vec::new();
+        for (outer, inner, is_argument) in pairs {
+            let raw = format!("function %bar(v20) {{\nblock0:\n    v21 = {inner} v20\n}}");
+            let (mut func, _) = parse_function(&raw).unwrap();
+            let mut ctx = SimplifyCtx::<f64, _>::new(&mut func, |val, _| val);
+            let arg: Value = 20u32.into();
+            let val = ctx.simplify_unary_op(outer, 21u32.into());
+            if val != is_argument.then_some(arg) {
+                wrong.push(format!("{outer}({inner}(v20)) is {val:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

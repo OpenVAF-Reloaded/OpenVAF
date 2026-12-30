@@ -24,6 +24,7 @@ mod load;
 mod math;
 mod mock_sim;
 mod natures;
+mod nested_calls;
 mod random;
 
 fn absdelay_maxdelay_offset_test() -> Result<()> {
@@ -1362,6 +1363,7 @@ harness! {
         Test::new("random_rdist_other", &random::rdist_other),
         Test::new("bus_port_dac", &bus_port_dac_test),
         Test::new("string_variable_default", &string_variable_default_test),
+        Test::new("nested_calls_of_a_function", &nested_calls::of_a_function),
         Test::new("hierarchy_bus_slices", &hierarchy_bus_slices_test),
         Test::new("hierarchy_variable_width_slices", &hierarchy_variable_width_slices_test),
         Test::new("jacobian_const", &jacobian_const::flags_test),

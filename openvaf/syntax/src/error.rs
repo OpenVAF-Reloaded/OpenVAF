@@ -57,6 +57,9 @@ pub enum SyntaxError {
     IllegalInfToken {
         range: TextRange,
     },
+    EmptyExponent {
+        range: TextRange,
+    },
     UnitsExpectedStringLiteral {
         range: TextRange,
     },
@@ -128,6 +131,7 @@ impl_display! {
         IllegalBranchNodeCnt { cnt,..} => "branch declaration require 1 or 2 nets; found {}", cnt;
         IllegalBranchNodeExpr{..} => "illegal expr was used to declare a branch node!";
         IllegalInfToken{..} => "unexpected token 'inf'; expected an expression";
+        EmptyExponent{..} => "the exponent of a real number has no digits";
         UnitsExpectedStringLiteral{..} => "'units' attribute must be a string literal";
         IllegalDisciplineAttrIdent{..} => "illegal discipline attribute identifier!";
         IllegalNatureIdent{..} => "illegal nature identifier";

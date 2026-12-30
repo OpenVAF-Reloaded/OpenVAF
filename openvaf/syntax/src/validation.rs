@@ -167,6 +167,10 @@ fn validate_literal(literal: ast::Literal, errors: &mut Vec<SyntaxError>) {
     {
         errors.push(SyntaxError::IllegalInfToken { range: literal.syntax().text_range() });
     }
+
+    if matches!(literal.kind(), LiteralKind::StdRealNumber(num) if num.has_empty_exponent()) {
+        errors.push(SyntaxError::EmptyExponent { range: literal.syntax().text_range() });
+    }
 }
 
 fn validate_path(path: ast::Path, errors: &mut Vec<SyntaxError>) {

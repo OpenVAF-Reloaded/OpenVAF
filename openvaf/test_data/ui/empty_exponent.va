@@ -1,0 +1,22 @@
+`include "disciplines.vams"
+
+nature Foo
+    units = "V";
+    access = FooAccess;
+    abstol = 1e-;
+endnature
+
+module test(a, b);
+    inout a, b;
+    electrical a, b;
+    // the exponent has no digits
+    parameter real p1 = 1e;
+    parameter real p2 = 1.5E from [0:2.5e+];
+    parameter real p3 = 1e_;
+    // valid numbers
+    parameter real p4 = 1e3;
+    parameter real p5 = 1_0.5e-1_0;
+    parameter real p6 = 1e_5;
+    parameter real p7 = 1.5k;
+    analog I(a, b) <+ 2.0e*V(a, b);
+endmodule

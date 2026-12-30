@@ -1,0 +1,36 @@
+error: the exponent of a real number has no digits
+  --> /empty_exponent.va:6:14
+  |
+6 |     abstol = 1e-;
+  |              ^^^ expected digits after the exponent
+
+error: the exponent of a real number has no digits
+   --> /empty_exponent.va:13:25
+   |
+13 |     parameter real p1 = 1e;
+   |                         ^^ expected digits after the exponent
+
+error: the exponent of a real number has no digits
+   --> /empty_exponent.va:14:25
+   |
+14 |     parameter real p2 = 1.5E from [0:2.5e+];
+   |                         ^^^^ expected digits after the exponent
+
+error: the exponent of a real number has no digits
+   --> /empty_exponent.va:14:38
+   |
+14 |     parameter real p2 = 1.5E from [0:2.5e+];
+   |                                      ^^^^^ expected digits after the exponent
+
+error: the exponent of a real number has no digits
+   --> /empty_exponent.va:15:25
+   |
+15 |     parameter real p3 = 1e_;
+   |                         ^^^ expected digits after the exponent
+
+error: the exponent of a real number has no digits
+   --> /empty_exponent.va:21:23
+   |
+21 |     analog I(a, b) <+ 2.0e*V(a, b);
+   |                       ^^^^ expected digits after the exponent
+

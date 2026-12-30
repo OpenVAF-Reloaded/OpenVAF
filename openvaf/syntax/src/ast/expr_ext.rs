@@ -327,9 +327,19 @@ fn without_underscores(src: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl ast::StdRealNumber {
+    /// The end of a number whose exponent has no digits (`1e`, `1.5e+`).
+    const EMPTY_EXPONENT: [char; 4] = ['e', 'E', '+', '-'];
+
+    /// Whether the exponent has no digits. The lexer accepts such a number and the validation
+    /// reports it.
+    pub fn has_empty_exponent(&self) -> bool {
+        without_underscores(self.syntax.text()).ends_with(Self::EMPTY_EXPONENT)
+    }
+
+    /// The value of the number. An exponent without digits is ignored.
     pub fn value(&self) -> f64 {
         let src = without_underscores(self.syntax.text());
-        src.parse().unwrap()
+        src.trim_end_matches(Self::EMPTY_EXPONENT).parse().unwrap()
     }
 }
 

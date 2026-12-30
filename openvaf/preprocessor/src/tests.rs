@@ -304,3 +304,11 @@ fn include_depth() {
     let identifiers = ts.iter().filter(|token| format!("{:?}", token.kind) == "IDENT").count();
     assert_eq!(identifiers, 202);
 }
+
+/// A file that includes itself twice ends with one error. Without the stop at the first include
+/// that is too deep, the number of includes doubles at every level and this test does not end.
+#[test]
+fn include_self_twice() {
+    let include = "`include \"macro_expansion_test.va\"\n";
+    assert_eq!(diagnostics(&include.repeat(2)), ["files are included more than 100 deep"]);
+}

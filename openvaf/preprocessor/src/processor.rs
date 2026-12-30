@@ -30,6 +30,8 @@ pub(crate) struct Processor<'a> {
     active_macros: Vec<&'a str>,
     /// How many files deep the file that is being read is included
     include_depth: u32,
+    /// Whether an include was deeper than [`MAX_INCLUDE_DEPTH`]. No file is included after that.
+    include_limit_hit: bool,
 }
 
 /// How deep files may include one another. A file that includes itself reaches any limit.
@@ -63,6 +65,7 @@ impl<'a> Processor<'a> {
             include_dirs: sources.include_dirs(root_file),
             active_macros: Vec::new(),
             include_depth: 0,
+            include_limit_hit: false,
         };
         Ok(res)
     }
@@ -140,8 +143,14 @@ impl<'a> Processor<'a> {
             }
         };
         let (src, file) = found.ok_or((FileReadError::Io(io::ErrorKind::NotFound), None))?;
+        if self.include_limit_hit {
+            // The error is already reported. A file that includes itself twice would double the
+            // number of includes at every level
+            return Ok(());
+        }
         if self.include_depth == MAX_INCLUDE_DEPTH {
             // Without a limit a file that includes itself is read until the stack is full
+            self.include_limit_hit = true;
             errors.push(PreprocessorDiagnostic::IncludeTooDeep { limit: MAX_INCLUDE_DEPTH, span });
             return Ok(());
         }

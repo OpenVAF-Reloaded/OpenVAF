@@ -98,8 +98,36 @@ fn ast_test(file: &Path) -> Result {
     Ok(())
 }
 
+/// Syntax errors at the end of a file that does not end with a newline. The sources are not files
+/// because editors add the missing newline.
+fn eof_without_newline_test() -> Result {
+    const SOURCES: [&str; 8] = [
+        "module m(a, b);",
+        "module m(a, b)",
+        "module m(a, b); analog begin",
+        "(* x",
+        "(* x *)",
+        "module m(a, b); (* x = 1",
+        "module m(a, b); // comment",
+        "`define ITEMS inout a, b;\nmodule m(a, b); `ITEMS",
+    ];
+    let mut actual = String::new();
+    for src in SOURCES {
+        let path = VfsPath::new_virtual_path("/test.va".to_owned());
+        let db = TestDataBase::new(path, src.to_owned().into());
+        let (_, diagnostics) = db.parse_and_check();
+        assert!(!diagnostics.is_empty(), "{src:?} has a syntax error");
+        actual.push_str(&format!("==== {src:?}\n{diagnostics}"));
+    }
+
+    expect_file![openvaf_test_data("syn_ui").join("eof_without_newline.log")].assert_eq(&actual);
+
+    Ok(())
+}
+
 harness! {
     Test::from_dir_filtered("integration", &integration_test, &Path::is_dir, &ignore_dev_tests, &project_root().join("integration_tests")),
     Test::from_dir_filtered("ui", &ui_test, &is_va_file, &ignore_never, &openvaf_test_data("syn_ui")),
-    Test::from_dir_filtered("ast", &ast_test, &is_va_file, &ignore_never, &openvaf_test_data("ast"))
+    Test::from_dir_filtered("ast", &ast_test, &is_va_file, &ignore_never, &openvaf_test_data("ast")),
+    [Test::new("eof_without_newline", &eof_without_newline_test)]
 }

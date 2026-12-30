@@ -77,6 +77,10 @@ impl<T> Parse<T> {
             })
             .ok()
             .map(|i| self.ctx_map[i])
+            // the end of the text (an unexpected EOF) belongs to the last range
+            .or_else(|| {
+                self.ctx_map.last().copied().filter(|(range, ..)| range.end() == global_pos)
+            })
             .expect("No range in the sourcemap covers the requested position")
     }
     pub fn ctx(&self, global_pos: TextSize) -> (SourceContext, TextSize) {

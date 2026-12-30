@@ -1,0 +1,89 @@
+==== "module m(a, b);"
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:16
+  |
+1 | module m(a, b);
+  |                ^ expected 'endmodule'
+
+==== "module m(a, b)"
+error: unexpected token EOF; expected ';'
+  --> /test.va:1:15
+  |
+1 | module m(a, b)
+  |               ^
+  |               
+  |               expected ';'
+  |               unexpected token
+
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:15
+  |
+1 | module m(a, b)
+  |               ^ expected 'endmodule'
+
+==== "module m(a, b); analog begin"
+error: unexpected token EOF; expected 'end'
+  --> /test.va:1:29
+  |
+1 | module m(a, b); analog begin
+  |                             ^ expected 'end'
+
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:29
+  |
+1 | module m(a, b); analog begin
+  |                             ^ expected 'endmodule'
+
+==== "(* x"
+error: unexpected token EOF; expected ',' or '*)'
+  --> /test.va:1:5
+  |
+1 | (* x
+  |     ^ expected ',' or '*)'
+
+error: unexpected token EOF; expected 'discipline', 'nature' or 'module'
+  --> /test.va:1:5
+  |
+1 | (* x
+  |     ^ expected 'discipline', 'nature' or 'module'
+
+==== "(* x *)"
+error: unexpected token EOF; expected 'discipline', 'nature' or 'module'
+  --> /test.va:1:8
+  |
+1 | (* x *)
+  |        ^ expected 'discipline', 'nature' or 'module'
+
+==== "module m(a, b); (* x = 1"
+error: unexpected token EOF; expected ',' or '*)'
+  --> /test.va:1:25
+  |
+1 | module m(a, b); (* x = 1
+  |                         ^ expected ',' or '*)'
+
+error: unexpected token EOF; expected function decl., port decl., net decl. or analog block
+  --> /test.va:1:25
+  |
+1 | module m(a, b); (* x = 1
+  |                         ^ unexpected_token
+
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:25
+  |
+1 | module m(a, b); (* x = 1
+  |                         ^ expected 'endmodule'
+
+==== "module m(a, b); // comment"
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:16
+  |
+1 | module m(a, b); // comment
+  |                ^^^^^^^^^^ expected 'endmodule'
+
+==== "`define ITEMS inout a, b;\nmodule m(a, b); `ITEMS"
+error: unexpected token EOF; expected 'endmodule'
+  --> /test.va:1:26
+  |
+1 | `define ITEMS inout a, b;
+  |                          ^ expected 'endmodule'
+

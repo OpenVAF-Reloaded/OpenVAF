@@ -1339,6 +1339,7 @@ harness! {
         Test::new("expm1_ln1p", &math::expm1_ln1p),
         Test::new("atan2_derivative", &math::atan2_derivative),
         Test::new("real_modulus_derivative", &math::real_modulus_derivative),
+        Test::new("modulus_precedence", &math::modulus_precedence),
         Test::new("bitwise_negation", &math::bitwise_negation),
         Test::new("shift_right_constant", &math::shift_right_constant),
         Test::new("shift_out_of_range", &math::shift_out_of_range),

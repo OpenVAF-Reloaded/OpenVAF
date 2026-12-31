@@ -321,6 +321,51 @@ endmodule
     Ok(())
 }
 
+// *, / and % have equal precedence and associate left to right (Verilog-AMS 2023, 4.2.2).
+pub fn modulus_precedence() -> Result<()> {
+    if stdx::IS_CI && cfg!(windows) {
+        return Ok(());
+    }
+
+    const SRC: &str = r#"`include "disciplines.vams"
+module rem_precedence(a, b);
+    inout a, b;
+    electrical a, b;
+    parameter real x = 2.5;
+    parameter real c = x * 10 % 10;
+    analog begin
+        I(a, b) <+ 26 / 4 % 5 * 2;
+        I(a, b) <+ ddt(c * V(a, b));
+    end
+endmodule
+"#;
+    let root_file: Utf8PathBuf =
+        Utf8PathBuf::try_from(std::env::temp_dir())?.join("openvaf_modulus_precedence_test.va");
+    std::fs::write(&root_file, SRC)?;
+    for compact in [true, false] {
+        let libs = compile_and_load_modules(&root_file, compact);
+        assert_eq!(libs.len(), 1);
+        let desc = &libs[0];
+        for (x, c) in [(None, 5.0), (Some(-2.25), -2.5)] {
+            let model = desc.new_model();
+            if let Some(x) = x {
+                model.set_real_param(desc.param_id("x"), x);
+            }
+            model.process_params()?;
+            let mut instance = model.new_instance();
+            let mut sim = instance.mock_simulation(&model, desc.num_terminals, 300.0)?;
+            sim.set_voltage("a", 0.5);
+            let ret = instance.eval(&model, &mut sim, EvalFlags::ANALYSIS_TRAN);
+            assert!(ret.is_empty(), "eval returned {ret:?}");
+            instance.load_dae(&model, &mut sim);
+            assert_eq!(sim.read_jacobian("a", "a").1, c, "compact={compact}, x={x:?}");
+            // Integer division gives 6, then 6 % 5 = 1 and 1 * 2 = 2.
+            assert_eq!(sim.read_residual("a"), (2.0, c * 0.5), "compact={compact}, x={x:?}");
+        }
+    }
+    Ok(())
+}
+
 // ~ is the bitwise negation: ~5 is -6, ~0 is -1 (Verilog-AMS 2023, 4.2.9).
 pub fn bitwise_negation() -> Result<()> {
     if stdx::IS_CI && cfg!(windows) {

@@ -57,8 +57,8 @@ impl<'a> super::Builder<'a> {
                     for (contribute, mut dimension) in &*contributes {
                         let resistive_contribute = *contribute;
                         let inst = self.func.dfg.value_def(resistive_contribute).inst().unwrap();
-                        let contribute = self.topology.as_contribution(*contribute).unwrap();
-                        let contribute = self.topology.get_mut(contribute);
+                        let kind = self.topology.as_contribution(*contribute).unwrap();
+                        let contribute = self.topology.get_mut(kind);
                         if is_noise {
                             dimension = FuncCursor::new(self.func)
                                 .after_inst(inst)
@@ -81,6 +81,15 @@ impl<'a> super::Builder<'a> {
                                     val
                                 },
                             );
+                            // Where the branch has no charge yet, this charge is a new
+                            // value. It is registered as a contribution, like the one read
+                            // from the outputs of the module: otherwise it is not found
+                            // among the contributions that depend on the potential of a
+                            // node at zero (`collect_linear_contributes`), the potential in
+                            // it is replaced by zero, and the capacitance is in no entry of
+                            // the matrix.
+                            let react = contribute.react;
+                            self.topology.contributes.insert(react, kind.reactive());
                         }
                     }
                 }

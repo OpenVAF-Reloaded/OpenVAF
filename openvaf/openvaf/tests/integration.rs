@@ -25,6 +25,7 @@ mod math;
 mod mock_sim;
 mod natures;
 mod random;
+mod small_signal;
 
 fn absdelay_maxdelay_offset_test() -> Result<()> {
     const SRC: &str = r#"`include "constants.vams"
@@ -1365,6 +1366,7 @@ harness! {
         Test::new("hierarchy_bus_slices", &hierarchy_bus_slices_test),
         Test::new("hierarchy_variable_width_slices", &hierarchy_variable_width_slices_test),
         Test::new("jacobian_const", &jacobian_const::flags_test),
+        Test::new("small_signal_flow_from_another_node", &small_signal::flow_from_another_node),
         Test::new("laplace_nd", &laplace::nd),
         Test::new("laplace_nd_array_vars", &laplace::nd_array_vars),
         Test::new("laplace_nd_int_coeffs", &laplace::nd_int_coeffs),
